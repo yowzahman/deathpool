@@ -11,11 +11,11 @@
     },
     {
       "year": 2026,
-      "label": "2026 Archive",
-      "status": "archived",
+      "label": "2026 Season (Active)",
+      "status": "in_progress",
       "file": "/data/2026.json",
       "liveApi": false,
-      "summary": "Imported from deathpool.yowzahdesign.com (snapshot Dec 23, 2026)"
+      "summary": "Active through Dec 31, 2026 — archive locks after Dec 31 (snapshot Dec 23, 2026)"
     }
   ]
 }

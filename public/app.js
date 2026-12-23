@@ -20,6 +20,8 @@ const state = {
   draft: {
     playerName: "",
     picks: [], // [{ displayName, canonicalName, wikidataId, birthDate, ageAtStart }]
+    resumeCode: "",
+    isComplete: false,
   },
   countdownTimer: null,
 };
@@ -385,7 +387,14 @@ function renderSeasonHeader() {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = `season-pill${!state.isAdminRoute && item.year === state.currentYear ? " is-active" : ""}`;
-    const tag = item.status === "archived" ? "Archive" : item.entriesLocked ? "Live" : "Open";
+    const tag =
+      item.status === "archived"
+        ? "Archive"
+        : item.status === "in_progress"
+          ? "Active"
+          : item.entriesLocked
+            ? "Live"
+            : "Open";
     btn.innerHTML = `${esc(item.year)}<span class="pill-tag">${esc(tag)}</span>`;
     btn.addEventListener("click", async () => {
       state.isAdminRoute = false;
@@ -401,12 +410,20 @@ function renderSeasonHeader() {
     pillsWrap.appendChild(btn);
   }
 
-  // Archive banner
+  // Context banner for archived OR still-running prior seasons (e.g. 2026 through Dec 31)
   const banner = document.getElementById("archive-banner");
   const isArchived = !state.isAdminRoute && s?.status === "archived";
-  banner.hidden = !isArchived;
-  if (isArchived) {
+  const isInProgressPrior = !state.isAdminRoute && s?.status === "in_progress";
+  banner.hidden = !(isArchived || isInProgressPrior);
+  const pillEl = banner.querySelector(".archive-pill");
+  if (isInProgressPrior) {
     const snap = s.snapshotDate ? ` · Snapshot ${s.snapshotDate}` : "";
+    if (pillEl) pillEl.textContent = `${s.season} SEASON IN PROGRESS`;
+    document.getElementById("archive-banner-text").textContent =
+      `Death Pool ${s.season} is still active through Dec 31, ${s.season} — final standings & archive lock on Dec 31${snap}.`;
+  } else if (isArchived) {
+    const snap = s.snapshotDate ? ` · Snapshot ${s.snapshotDate}` : "";
+    if (pillEl) pillEl.textContent = "ARCHIVED SEASON";
     document.getElementById("archive-banner-text").textContent =
       `Viewing permanently archived ${s.season} Death Pool records${snap}.`;
   }
@@ -435,10 +452,12 @@ function renderMarquee() {
 
   if (items.length === 0) {
     if (s && !s.entriesLocked && s.status === "open") {
-      const count = (s.players || []).length;
-      items.push(`✍️ ${s.season} ENTRY PORTAL OPEN — Submit your 20 souls by Jan 4, ${s.season} 11:59 PM COT`);
-      items.push(`🔒 ${count} player roster${count === 1 ? "" : "s"} sealed so far — All picks hidden until deadline`);
-      items.push(`📜 Toggle "2026 Archive" in the top bar anytime to inspect last season's standings & analytics`);
+      const allEntries = s.players || [];
+      const sealedCount = allEntries.filter((p) => p.isComplete !== false).length;
+      const draftCount = allEntries.length - sealedCount;
+      items.push(`✍️ ${s.season} ENTRY PORTAL OPEN — Save partial progress anytime & finalize all 20 picks by Jan 4, ${s.season} 11:59 PM COT`);
+      items.push(`🔒 ${sealedCount} roster${sealedCount === 1 ? "" : "s"} sealed${draftCount > 0 ? ` · ${draftCount} partial draft${draftCount === 1 ? "" : "s"} in progress` : ""} — All picks hidden until deadline`);
+      items.push(`📜 Toggle "2026 Active" in the top bar anytime to follow the ongoing 2026 season (runs through Dec 31)`);
       items.push(`🤖 Automated Reaper Sentinel standing by via Cloudflare Cron + Wikidata + Workers AI`);
     } else {
       items.push(`💀 DEATH POOL ${state.currentYear} — The Reaper Sentinel is watching`);
@@ -492,41 +511,42 @@ function renderLeaderboard() {
   const s = state.seasonData;
   if (!s) return;
 
-  if (s.picksSealed) {
+  if (s.status === "open" && !s.entriesLocked) {
     const players = s.players || [];
     container.innerHTML = `
       <div class="section-header">
         <div>
-          <h2 class="section-title">${esc(s.season)} Pre-Season Vault</h2>
-          <p class="section-subtitle">Entries are currently open and picks are sealed until <strong>Jan 4, ${esc(s.season)} 11:59 PM COT</strong> so nobody can peek or copy.</p>
+          <h2 class="section-title">${esc(s.season)} Pre-Season Roster Status</h2>
+          <p class="section-subtitle">Entries are open until <strong>Jan 4, ${esc(s.season)} 11:59 PM COT</strong>. Password-protected lists remain secret until lock; open lists can be viewed on the Rosters tab.</p>
         </div>
-        <button type="button" class="btn btn-primary" id="lb-go-entry">✍️ Submit Your ${esc(s.season)} Picks</button>
+        <button type="button" class="btn btn-primary" id="lb-go-entry">✍️ Populate / Edit ${esc(s.season)} Picks</button>
       </div>
 
       <div class="card card-crimson" style="margin-bottom:1.25rem">
         <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:1rem">
           <div>
             <div style="font-family:var(--font-mono);font-size:0.78rem;color:#fca5a5;letter-spacing:0.1em">SUBMISSION STATUS</div>
-            <div style="font-family:var(--font-display);font-size:1.5rem;margin-top:0.2rem">${players.length} Roster${players.length === 1 ? "" : "s"} Sealed</div>
+            <div style="font-family:var(--font-display);font-size:1.5rem;margin-top:0.2rem">${players.filter((p) => p.isComplete !== false).length} Complete · ${players.filter((p) => p.isComplete === false).length} Partial Drafts</div>
           </div>
           <div style="display:flex;gap:0.65rem;flex-wrap:wrap">
-            <button type="button" class="btn btn-amber" id="lb-view-2026">📜 View 2026 Archive</button>
+            <button type="button" class="btn btn-amber" id="lb-view-2026">📜 View 2026 Season (Active)</button>
           </div>
         </div>
       </div>
 
       ${
         players.length === 0
-          ? `<div class="empty-state">No ${esc(s.season)} entries sealed yet — be the first to draft 20 souls in the Entry Portal!</div>`
+          ? `<div class="empty-state">No ${esc(s.season)} entries saved yet — start drafting your 20 souls (or save a partial list!) in the Entry Portal.</div>`
           : `<div class="table-wrapper" tabindex="0" role="region" aria-labelledby="sealed-table-caption">
               <table class="data-table">
-                <caption id="sealed-table-caption">Sealed ${esc(s.season)} Contestants</caption>
+                <caption id="sealed-table-caption">${esc(s.season)} Contestants</caption>
                 <thead>
                   <tr>
                     <th>#</th>
                     <th>Player</th>
                     <th>Souls Drafted</th>
                     <th>Status</th>
+                    <th>Privacy</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -536,8 +556,17 @@ function renderLeaderboard() {
                     <tr>
                       <td><span class="rank-badge">${i + 1}</span></td>
                       <td><strong>${esc(p.name)}</strong></td>
-                      <td class="num-cell">${esc(p.pickCount || 20)} / ${esc(s.picksPerPlayer || 20)}</td>
-                      <td><span class="bonus-chip">🔒 Picks Sealed</span></td>
+                      <td class="num-cell">${esc(p.pickCount || 0)} / ${esc(s.picksPerPlayer || 20)}</td>
+                      <td>${
+                        p.isComplete === false
+                          ? `<span class="stat-pill stat-pill-amber">✍️ Partial Draft</span>`
+                          : `<span class="bonus-chip">✓ Complete</span>`
+                      }</td>
+                      <td>${
+                        p.sealed
+                          ? `<span class="bonus-chip">🔒 Secret until Jan 4</span>`
+                          : `<span class="stat-row-sub">👁️ Visible on Rosters</span>`
+                      }</td>
                     </tr>`
                     )
                     .join("")}
@@ -718,44 +747,23 @@ function renderRosters() {
   const s = state.seasonData;
   if (!s) return;
 
-  if (s.picksSealed) {
-    const players = s.players || [];
+  if (s.picksSealed && (s.players || []).length === 0) {
     container.innerHTML = `
       <div class="section-header">
         <div>
-          <h2 class="section-title">${esc(s.season)} Rosters — Sealed</h2>
-          <p class="section-subtitle">All submitted rosters stay hidden until Jan 4, ${esc(s.season)} 11:59 PM COT.</p>
+          <h2 class="section-title">${esc(s.season)} Rosters</h2>
+          <p class="section-subtitle">No entries submitted yet for ${esc(s.season)}. Password-protected lists stay hidden until Jan 4, ${esc(s.season)} 11:59 PM COT.</p>
         </div>
-        <button type="button" class="btn btn-primary" id="ros-go-entry">✍️ Submit Your Picks</button>
+        <button type="button" class="btn btn-primary" id="ros-go-entry">✍️ Populate Your Picks</button>
       </div>
-      ${
-        players.length === 0
-          ? `<div class="empty-state">No rosters sealed yet for ${esc(s.season)}.</div>`
-          : `<div class="rosters-grid">
-              ${players
-                .map(
-                  (p) => `
-                <article class="roster-card">
-                  <div class="roster-card-head">
-                    <h3 class="roster-player-name">${esc(p.name)}</h3>
-                    <span class="bonus-chip">🔒 Sealed</span>
-                  </div>
-                  <div class="sealed-vault">
-                    <div class="sealed-vault-icon" aria-hidden="true">🕯️</div>
-                    <div><strong>${esc(p.pickCount || 20)} Souls Sealed in the Crypt</strong></div>
-                    <div class="stat-row-sub">Reveals automatically after lock</div>
-                  </div>
-                </article>`
-                )
-                .join("")}
-            </div>`
-      }
+      <div class="empty-state">No rosters started yet for ${esc(s.season)}.</div>
     `;
     container.querySelector("#ros-go-entry")?.addEventListener("click", () => selectTab("entry"));
     return;
   }
 
   const standings = computeStandings(s);
+  const playerMetaMap = new Map((s.players || []).map((p) => [p.name, p]));
   const f = state.rosterFilters;
   const playerNames = standings.map((r) => r.name).sort((a, b) => a.localeCompare(b));
 
@@ -773,7 +781,7 @@ function renderRosters() {
       });
       return { ...r, filteredPicks: picks };
     })
-    .filter((r) => r.filteredPicks.length > 0 || (f.query === "" && f.status === "ALL"));
+    .filter((r) => r.sealed || r.filteredPicks.length > 0 || (f.query === "" && f.status === "ALL"));
 
   let bodyMarkup = "";
   if (f.viewMode === "matrix" && f.player === "ALL" && !f.query && f.status === "ALL") {
@@ -786,7 +794,7 @@ function renderRosters() {
           <thead>
             <tr>
               <th>#</th>
-              ${sortedAlpha.map((p) => `<th>${esc(p.name)}</th>`).join("")}
+              ${sortedAlpha.map((p) => `<th>${esc(p.name)}${p.sealed ? " 🔒" : ""}</th>`).join("")}
             </tr>
           </thead>
           <tbody>
@@ -795,6 +803,7 @@ function renderRosters() {
                 <th>${idx + 1}</th>
                 ${sortedAlpha
                   .map((p) => {
+                    if (p.sealed) return idx === 0 ? `<td><span class="bonus-chip">🔒 Secret until Jan 4</span></td>` : `<td style="color:var(--text-muted)">•••</td>`;
                     const pk = p.scoredPicks[idx];
                     if (!pk) return `<td>—</td>`;
                     return pk.deceased
@@ -814,33 +823,53 @@ function renderRosters() {
         ? `<div class="empty-state">No picks match your current filter.</div>`
         : `<div class="rosters-grid">
             ${filteredStandings
-              .map(
-                (r) => `
-              <article class="roster-card">
-                <div class="roster-card-head">
-                  <h3 class="roster-player-name">${esc(r.name)}</h3>
-                  <span class="roster-player-stats">💀 ${r.deaths} · <strong style="color:var(--amber-bright)">${r.score} pts</strong></span>
-                </div>
-                <ol class="roster-list">
-                  ${r.filteredPicks
-                    .map(
-                      (pk) => `
-                    <li class="pick-row${pk.deceased ? " is-deceased" : ""}">
-                      <div class="pick-row-left">
-                        <span class="pick-num">${pk.deceased ? "💀" : `#${pk.pickNumber}`}</span>
-                        <span class="pick-name" title="${esc(pk.displayName)}">${esc(pk.displayName)}</span>
-                      </div>
-                      ${
-                        pk.deceased
-                          ? `<span class="pick-pts-badge" title="Age ${esc(pk.ageAtDeath)} · ${esc(pk.deathDate || "")}">+${pk.totalPoints}</span>`
-                          : `<span class="pick-age">${pk.age != null ? pk.age : "—"}</span>`
-                      }
-                    </li>`
-                    )
-                    .join("")}
-                </ol>
-              </article>`
-              )
+              .map((r) => {
+                const meta = playerMetaMap.get(r.name);
+                if (r.sealed) {
+                  const pCount = meta?.pickCount || 0;
+                  return `
+                  <article class="roster-card">
+                    <div class="roster-card-head">
+                      <h3 class="roster-player-name">${esc(r.name)}</h3>
+                      <span class="bonus-chip">🔒 Secret</span>
+                    </div>
+                    <div class="sealed-vault">
+                      <div class="sealed-vault-icon" aria-hidden="true">🕯️</div>
+                      <div><strong>${esc(pCount)} / ${esc(s.picksPerPlayer || 20)} Souls Hidden by Password</strong></div>
+                      <div class="stat-row-sub">${meta?.isComplete === false ? "Partial draft in progress · " : ""}Reveals automatically on Jan 4, ${esc(s.season)}</div>
+                    </div>
+                  </article>`;
+                }
+                return `
+                <article class="roster-card">
+                  <div class="roster-card-head">
+                    <h3 class="roster-player-name">${esc(r.name)}</h3>
+                    <span class="roster-player-stats">${
+                      s.status === "open"
+                        ? `${meta?.isComplete === false ? "✍️ Draft" : "✓ Complete"} (${r.scoredPicks.length}/${s.picksPerPlayer || 20})`
+                        : `💀 ${r.deaths} · <strong style="color:var(--amber-bright)">${r.score} pts</strong>`
+                    }</span>
+                  </div>
+                  <ol class="roster-list">
+                    ${r.filteredPicks
+                      .map(
+                        (pk) => `
+                      <li class="pick-row${pk.deceased ? " is-deceased" : ""}">
+                        <div class="pick-row-left">
+                          <span class="pick-num">${pk.deceased ? "💀" : `#${pk.pickNumber}`}</span>
+                          <span class="pick-name" title="${esc(pk.displayName)}">${esc(pk.displayName)}</span>
+                        </div>
+                        ${
+                          pk.deceased
+                            ? `<span class="pick-pts-badge" title="Age ${esc(pk.ageAtDeath)} · ${esc(pk.deathDate || "")}">+${pk.totalPoints}</span>`
+                            : `<span class="pick-age">${pk.age != null ? pk.age : "—"}</span>`
+                        }
+                      </li>`
+                      )
+                      .join("")}
+                  </ol>
+                </article>`;
+              })
               .join("")}
           </div>`;
   }
@@ -933,9 +962,11 @@ function renderSentinel() {
   const runStatusText =
     s.status === "archived"
       ? `Archived ${s.season} Sentinel Intelligence Log`
-      : lastRun
-        ? `Last Automated Cloud Scan: ${new Date(lastRun.started_at).toLocaleString()} — ${lastRun.summary}`
-        : `Automated Cloud Sentinel runs every 6 hours via Cloudflare Cron + Wikidata + Google News RSS + Workers AI`;
+      : s.status === "in_progress"
+        ? `${s.season} Season In Progress (active through Dec 31, ${s.season}) — Archive locks after Dec 31`
+        : lastRun
+          ? `Last Automated Cloud Scan: ${new Date(lastRun.started_at).toLocaleString()} — ${lastRun.summary}`
+          : `Automated Cloud Sentinel runs every 6 hours via Cloudflare Cron + Wikidata + Google News RSS + Workers AI`;
 
   container.innerHTML = `
     <div class="section-header">
@@ -1005,7 +1036,7 @@ function renderAnalytics() {
       </div>
       <div class="empty-state">
         🔒 ${esc(s.season)} analytics unlock automatically once the entry deadline passes (Jan 4, ${esc(s.season)} 11:59 PM COT).<br /><br />
-        <button type="button" class="btn btn-amber" id="an-view-2026">Inspect 2026 Archive Analytics →</button>
+        <button type="button" class="btn btn-amber" id="an-view-2026">Inspect 2026 Season Analytics →</button>
       </div>
     `;
     container.querySelector("#an-view-2026")?.addEventListener("click", async () => {
@@ -1030,7 +1061,7 @@ function renderAnalytics() {
     <div class="section-header">
       <div>
         <h2 class="section-title">Death Analytics (${esc(s.season)})</h2>
-        <p class="section-subtitle">${stats.totalUnique} unique souls drafted across ${(s.players || []).length} players · Average Target Age: <strong>${esc(stats.averageAge)}</strong></p>
+        <p class="section-subtitle">${stats.totalUnique} unique souls drafted across ${(s.players || []).filter((p) => !p.sealed && (p.picks || []).length > 0).length} visible roster${(s.players || []).filter((p) => !p.sealed && (p.picks || []).length > 0).length === 1 ? "" : "s"} · Average Target Age: <strong>${esc(stats.averageAge)}</strong>${s.hasSecretEntries ? " · 🔒 Password-protected secret lists excluded until Jan 4" : ""}</p>
       </div>
     </div>
 
@@ -1396,22 +1427,117 @@ function loadDraftFromStorage(year) {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.picks)) {
-        state.draft = { playerName: parsed.playerName || "", picks: parsed.picks.slice(0, 20) };
+        state.draft = {
+          playerName: parsed.playerName || "",
+          picks: parsed.picks.slice(0, 20),
+          resumeCode: parsed.resumeCode || "",
+          isComplete: Boolean(parsed.isComplete),
+          isSecret: Boolean(parsed.isSecret),
+          password: "",
+        };
         return;
       }
     }
   } catch {
     // ignore storage errors
   }
-  state.draft = { playerName: "", picks: [] };
+  state.draft = { playerName: "", picks: [], resumeCode: "", isComplete: false, isSecret: false, password: "" };
 }
 
 function saveDraftToStorage(year) {
   try {
-    localStorage.setItem(DRAFT_STORAGE_KEY + year, JSON.stringify(state.draft));
+    // Never store raw password in localStorage
+    const { password: _omit, ...safeDraft } = state.draft;
+    localStorage.setItem(DRAFT_STORAGE_KEY + year, JSON.stringify(safeDraft));
   } catch {
     // ignore
   }
+}
+
+function buildResumeUrl(season, code) {
+  const url = new URL(window.location.origin + "/");
+  url.searchParams.set("season", String(season));
+  url.searchParams.set("tab", "entry");
+  url.searchParams.set("resume", code);
+  return url.toString();
+}
+
+async function copyTextToClipboard(text, successMsg) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(successMsg);
+  } catch {
+    showToast("Copy failed — please select and copy manually.", true);
+  }
+}
+
+async function resumeSavedDraft({ season, playerName = "", password = "", resumeCode = "" }) {
+  const res = await fetch("/api/entries/resume", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      season,
+      playerName: playerName || undefined,
+      password: password || undefined,
+      resumeCode: resumeCode || undefined,
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    const err = new Error(data.error || "Could not load saved list.");
+    err.passwordRequired = Boolean(data.passwordRequired);
+    throw err;
+  }
+  state.draft = {
+    playerName: data.playerName || "",
+    picks: Array.isArray(data.picks) ? data.picks : [],
+    resumeCode: data.resumeCode || "",
+    isComplete: Boolean(data.isComplete),
+    isSecret: Boolean(data.isSecret),
+    password: password || "",
+  };
+  saveDraftToStorage(season);
+  return data;
+}
+
+function showSavedCodeDialog({ season, playerName, pickCount, required, isComplete, isSecret, resumeCode }) {
+  const resumeUrl = buildResumeUrl(season, resumeCode);
+  openDialog({
+    title: isComplete ? `${season} Roster Saved!` : `Partial Progress Saved (${pickCount}/${required})`,
+    bodyHtml: `
+      <p style="margin-top:0">
+        ${
+          isComplete
+            ? `<strong>${esc(playerName)}</strong>'s full roster of <strong>${required} souls</strong> is submitted${isSecret ? ` and <strong>kept secret with your password</strong> until rosters lock on <strong>Jan 4, ${esc(season)} at 11:59 PM COT</strong>` : ` (visible on the Rosters tab — editable until <strong>Jan 4, ${esc(season)} at 11:59 PM COT</strong>)`}.`
+            : `<strong>${esc(playerName)}</strong>'s partial list of <strong>${pickCount} of ${required} picks</strong> is saved in the cloud${isSecret ? " and <strong>kept secret with your password</strong>" : ""}. Come back anytime before <strong>Jan 4, ${esc(season)} at 11:59 PM COT</strong> to add your remaining ${required - pickCount} pick${required - pickCount === 1 ? "" : "s"}!`
+        }
+      </p>
+      <div class="card card-crimson" style="margin:1rem 0;text-align:center">
+        <div class="stat-row-sub" style="letter-spacing:0.12em">QUICK RESUME CODE${isSecret ? " (OR USE YOUR NAME + PASSWORD)" : " (OR JUST SELECT YOUR NAME)"}</div>
+        <div style="font-family:var(--font-mono);font-size:1.75rem;font-weight:700;color:var(--amber-bright);letter-spacing:0.14em;margin:0.35rem 0">${esc(resumeCode)}</div>
+        <div class="form-hint" style="margin-bottom:0.85rem">
+          ${
+            isSecret
+              ? "To come back later on any device, select your name and enter your password—or use this private Resume Link."
+              : "To come back later on any device, simply select your name under 'Continue a Saved List' (no password needed)—or bookmark this link."
+          }
+        </div>
+        <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:0.5rem">
+          <button type="button" class="btn btn-amber btn-sm" id="dlg-copy-code">📋 Copy Code</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="dlg-copy-link">🔗 Copy Resume Link</button>
+        </div>
+      </div>
+    `,
+    footerHtml: `<button type="button" class="btn btn-primary" data-dialog-close autofocus>Got It</button>`,
+    onOpen(dlg) {
+      dlg.querySelector("#dlg-copy-code").addEventListener("click", () => {
+        copyTextToClipboard(resumeCode, `Copied Resume Code: ${resumeCode}`);
+      });
+      dlg.querySelector("#dlg-copy-link").addEventListener("click", () => {
+        copyTextToClipboard(resumeUrl, "Copied resume link!");
+      });
+    },
+  });
 }
 
 function updateCountdownDisplay(deadlineIso) {
@@ -1444,28 +1570,92 @@ function renderEntryPortal() {
   const required = s.picksPerPlayer || 20;
   const count = state.draft.picks.length;
   const pct = Math.min(100, Math.round((count / required) * 100));
-  const submittedNames = (s.players || []).map((p) => p.name);
+  const players = s.players || [];
+  const completeCount = players.filter((p) => p.isComplete !== false).length;
+  const draftCount = players.length - completeCount;
+  const submittedNames = players.map((p) => p.name);
   const suggestions = (s.returningPlayers || []).filter((n) => !submittedNames.some((sn) => sn.toLowerCase() === n.toLowerCase()));
+  const activeCode = state.draft.resumeCode || "";
 
   container.innerHTML = `
     <div class="card card-crimson entry-hero">
       <div>
         <div style="font-family:var(--font-mono);font-size:0.75rem;color:#fca5a5;letter-spacing:0.14em">OFFICIAL DRAFT SUBMISSION</div>
         <h2 class="section-title" style="margin-top:0.25rem">Populate Your ${esc(s.season)} Death Pool Picks</h2>
-        <p class="section-subtitle" style="max-width:64ch">
-          Draft <strong>${required} living celebrities</strong>. Use the live Wikidata lookup below to verify ages and confirm nobody is already deceased.
-          Your roster is <strong>sealed &amp; hidden from other players</strong> until entries lock on <strong>Jan 4, ${esc(s.season)} at 11:59 PM COT</strong>.
+        <p class="section-subtitle" style="max-width:66ch">
+          Draft <strong>${required} living celebrities</strong> using live Wikidata age &amp; eligibility verification.
+          Entries close and all rosters lock on <strong>Jan 4, ${esc(s.season)} at 11:59 PM COT</strong>.
         </p>
+        <div class="success-banner" style="margin:0.85rem 0 0;background:rgba(245,158,11,0.12);border-color:rgba(251,191,36,0.45);color:#fef3c7">
+          <strong>Start now, finish later:</strong> You don't need all ${required} picks today! You can save a <strong>partial list (1–${required - 1} picks)</strong> at any time and come back later—from this browser or any other device—to add or swap picks until rosters lock on Jan 4. Want to keep your picks hidden from others until Jan 4? Just add an <strong>optional password</strong> below.
+        </div>
       </div>
       <div class="countdown-box">
         <div class="countdown-label">Lock Countdown (COT)</div>
         <div class="countdown-value" id="entry-countdown-val">--</div>
-        <div class="stat-row-sub" style="margin-top:0.25rem">${submittedNames.length} roster${submittedNames.length === 1 ? "" : "s"} sealed</div>
+        <div class="stat-row-sub" style="margin-top:0.25rem">${completeCount} complete${draftCount > 0 ? ` · ${draftCount} in progress` : ""}</div>
       </div>
     </div>
 
+    <!-- Resume Saved List Bar / Active Cloud Draft Banner -->
+    <div class="card" style="margin-bottom:1.25rem;padding:0.95rem 1.15rem">
+      ${
+        activeCode
+          ? `<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.75rem">
+               <div>
+                 <span class="archive-pill" style="background:rgba(16,185,129,0.2);border-color:rgba(16,185,129,0.5);color:#6ee7b7">☁️ SAVED LIST LOADED</span>
+                 <span style="margin-inline-start:0.5rem;font-size:0.9rem">
+                   <strong>${esc(state.draft.playerName)}</strong>
+                   · ${state.draft.isSecret ? "🔒 Secret until Jan 4" : "👁️ Public"}
+                   · Code: <strong style="font-family:var(--font-mono);color:var(--amber-bright)">${esc(activeCode)}</strong>
+                 </span>
+               </div>
+               <div style="display:flex;flex-wrap:wrap;gap:0.45rem">
+                 <button type="button" class="btn btn-amber btn-sm" id="copy-active-link-btn">🔗 Copy Resume Link</button>
+                 <button type="button" class="btn btn-secondary btn-sm" id="unlink-draft-btn">Switch Player / Start New</button>
+               </div>
+             </div>`
+          : `<form id="resume-draft-form" style="display:flex;flex-wrap:wrap;align-items:flex-end;gap:0.75rem">
+               <div style="flex:1 1 220px">
+                 <label for="resume-player-select" style="display:block;font-family:var(--font-mono);font-size:0.74rem;letter-spacing:0.08em;color:var(--amber-bright);margin-bottom:0.25rem">
+                   RETURNING? CONTINUE A SAVED PARTIAL LIST OR EDIT YOUR PICKS
+                 </label>
+                 <select id="resume-player-select" class="dp-select">
+                   <option value="">Select a saved player list…</option>
+                   ${players
+                     .map(
+                       (p) =>
+                         `<option value="${esc(p.name)}" data-secret="${p.sealed ? "1" : "0"}">${esc(p.name)} — ${esc(p.pickCount || 0)}/${required} picks${p.sealed ? " (🔒 Password Required)" : " (No Password)"}</option>`
+                     )
+                     .join("")}
+                 </select>
+               </div>
+               <div id="resume-pw-wrap" style="flex:0 1 210px" hidden>
+                 <label for="resume-pw-input" style="display:block;font-family:var(--font-mono);font-size:0.72rem;color:var(--text-muted);margin-bottom:0.25rem">LIST PASSWORD</label>
+                 <input id="resume-pw-input" type="password" class="dp-input" placeholder="Enter your list password" autocomplete="off" />
+               </div>
+               <div style="flex:0 1 170px">
+                 <label for="resume-code-input" style="display:block;font-family:var(--font-mono);font-size:0.72rem;color:var(--text-muted);margin-bottom:0.25rem">OR RESUME CODE</label>
+                 <input
+                   id="resume-code-input"
+                   type="text"
+                   class="dp-input"
+                   style="font-family:var(--font-mono);text-transform:uppercase;letter-spacing:0.06em"
+                   placeholder="ABCD-2345"
+                   maxlength="12"
+                   autocomplete="off"
+                   autocorrect="off"
+                   spellcheck="false"
+                 />
+               </div>
+               <button type="submit" class="btn btn-amber" id="resume-draft-btn">Load List</button>
+             </form>
+             <div id="resume-error-box"></div>`
+      }
+    </div>
+
     <div class="entry-layout">
-      <!-- Left: Player Name + Wikidata Celebrity Search -->
+      <!-- Left: Player Name + Optional Secret Password + Wikidata Celebrity Search -->
       <div class="card">
         <form id="entry-search-form" novalidate>
           <!-- Honeypot field hidden from assistive tech -->
@@ -1474,7 +1664,7 @@ function renderEntryPortal() {
             <input type="text" id="entry-website" name="website" tabindex="-1" autocomplete="off" />
           </div>
 
-          <div class="control-group" style="margin-bottom:1.15rem">
+          <div class="control-group" style="margin-bottom:1rem">
             <label for="entry-player-name">Your Player / Team Name <span aria-hidden="true">*</span></label>
             <input
               id="entry-player-name"
@@ -1491,7 +1681,29 @@ function renderEntryPortal() {
             <datalist id="returning-players-list">
               ${suggestions.map((n) => `<option value="${esc(n)}"></option>`).join("")}
             </datalist>
-            <span class="form-hint">Your draft auto-saves locally in this browser until you submit.</span>
+          </div>
+
+          <div class="control-group" style="margin-bottom:1.15rem">
+            <label for="entry-optional-password">
+              Optional Password <span style="color:var(--amber-bright);font-weight:400;text-transform:none">(optional — hide list until Jan 4)</span>
+            </label>
+            <div style="display:flex;gap:0.5rem">
+              <input
+                id="entry-optional-password"
+                name="optionalPassword"
+                type="password"
+                class="dp-input"
+                placeholder="${state.draft.isSecret ? "Already protected with your password" : "Leave blank to skip password"}"
+                value="${esc(state.draft.password || "")}"
+                maxlength="80"
+                autocomplete="new-password"
+                aria-describedby="entry-pw-help"
+              />
+              <button type="button" class="btn btn-secondary" id="toggle-entry-pw" aria-pressed="false" aria-label="Show optional password">Show</button>
+            </div>
+            <span id="entry-pw-help" class="form-hint">
+              <strong>Optional:</strong> Only needed if you want to keep your list secret from other players until rosters lock on <strong>Jan 4, ${esc(s.season)}</strong>. Leave blank if you don't mind others seeing your picks (and want to come back later without a password).
+            </span>
           </div>
 
           <div class="control-group">
@@ -1533,10 +1745,17 @@ function renderEntryPortal() {
         </details>
 
         ${
-          submittedNames.length > 0
+          players.length > 0
             ? `<div style="margin-top:1.25rem;border-top:1px solid var(--border-subtle);padding-top:0.9rem">
-                 <div class="stat-row-sub" style="margin-bottom:0.45rem">ALREADY SEALED FOR ${esc(s.season)}:</div>
-                 <div class="bonus-chip-row">${submittedNames.map((n) => `<span class="bonus-chip">🔒 ${esc(n)}</span>`).join("")}</div>
+                 <div class="stat-row-sub" style="margin-bottom:0.45rem">${esc(s.season)} ENTRIES SO FAR:</div>
+                 <div class="bonus-chip-row">${players
+                   .map((p) => {
+                     const lockIcon = p.sealed ? "🔒" : "👁️";
+                     return p.isComplete === false
+                       ? `<span class="stat-pill stat-pill-amber">${lockIcon} ${esc(p.name)} (${esc(p.pickCount || 0)}/${required})</span>`
+                       : `<span class="bonus-chip">${lockIcon} ${esc(p.name)} (${esc(p.pickCount || required)}/${required})</span>`;
+                   })
+                   .join("")}</div>
                </div>`
             : ""
         }
@@ -1578,11 +1797,14 @@ function renderEntryPortal() {
           }).join("")}
         </ol>
 
-        <div style="margin-top:1.15rem;display:flex;flex-direction:column;gap:0.5rem">
-          <button type="button" class="btn btn-primary" id="submit-roster-btn">
-            🔒 Seal &amp; Submit ${required} Picks for ${esc(s.season)}
+        <div style="margin-top:1.15rem;display:flex;flex-direction:column;gap:0.6rem">
+          <button type="button" class="btn btn-amber" id="save-partial-btn">
+            💾 ${activeCode ? `Save Progress (${count} / ${required})` : `Save Partial List (${count} / ${required}) & Come Back Later`}
           </button>
-          <span class="form-hint" style="text-align:center">You'll get a final confirmation screen before locking your picks.</span>
+          <button type="button" class="btn btn-primary" id="submit-roster-btn">
+            ✓ ${activeCode && state.draft.isComplete ? `Update Completed ${required}-Pick Roster` : `Submit Complete ${required}-Pick Roster for ${esc(s.season)}`}
+          </button>
+          <span class="form-hint" style="text-align:center">You can save with as few as 1 pick and come back anytime until Jan 4, ${esc(s.season)} 11:59 PM COT.</span>
         </div>
       </div>
     </div>
@@ -1590,6 +1812,75 @@ function renderEntryPortal() {
 
   updateCountdownDisplay(s.entryDeadline);
   state.countdownTimer = setInterval(() => updateCountdownDisplay(s.entryDeadline), 1000);
+
+  // Wire Optional Password show/hide & memory
+  const entryPwInput = container.querySelector("#entry-optional-password");
+  const entryPwToggle = container.querySelector("#toggle-entry-pw");
+  entryPwInput.addEventListener("input", (e) => {
+    state.draft.password = e.target.value;
+  });
+  entryPwToggle.addEventListener("click", () => {
+    const showing = entryPwInput.type === "text";
+    entryPwInput.type = showing ? "password" : "text";
+    entryPwToggle.setAttribute("aria-pressed", String(!showing));
+    entryPwToggle.textContent = showing ? "Show" : "Hide";
+  });
+
+  // Wire Resume Saved List bar or active cloud draft controls
+  if (activeCode) {
+    container.querySelector("#copy-active-link-btn")?.addEventListener("click", () => {
+      copyTextToClipboard(buildResumeUrl(s.season, activeCode), "Copied resume link!");
+    });
+    container.querySelector("#unlink-draft-btn")?.addEventListener("click", () => {
+      state.draft = { playerName: "", picks: [], resumeCode: "", isComplete: false, isSecret: false, password: "" };
+      localStorage.removeItem(DRAFT_STORAGE_KEY + s.season);
+      renderEntryPortal();
+      showToast("Started fresh workspace. Your previously saved cloud list stays safe.");
+    });
+  } else {
+    const sel = container.querySelector("#resume-player-select");
+    const pwWrap = container.querySelector("#resume-pw-wrap");
+    const pwResInput = container.querySelector("#resume-pw-input");
+    sel?.addEventListener("change", () => {
+      const opt = sel.selectedOptions[0];
+      const needsPw = opt?.dataset?.secret === "1";
+      pwWrap.hidden = !needsPw;
+      if (needsPw) pwResInput.focus();
+    });
+
+    container.querySelector("#resume-draft-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errOut = container.querySelector("#resume-error-box");
+      const btn = container.querySelector("#resume-draft-btn");
+      const selectedPlayer = (sel?.value || "").trim();
+      const pwVal = (pwResInput?.value || "").trim();
+      const codeVal = (container.querySelector("#resume-code-input")?.value || "").trim();
+      if (!selectedPlayer && !codeVal) {
+        errOut.innerHTML = `<div class="error-banner">Select your player name or enter a Resume Code to load a saved list.</div>`;
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = "Loading…";
+      try {
+        const loaded = await resumeSavedDraft({
+          season: s.season,
+          playerName: selectedPlayer,
+          password: pwVal,
+          resumeCode: codeVal,
+        });
+        showToast(`Loaded ${loaded.playerName}'s list (${loaded.picks.length}/${required} picks)!`);
+        renderEntryPortal();
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = "Load List";
+        if (err.passwordRequired) {
+          pwWrap.hidden = false;
+          pwResInput.focus();
+        }
+        errOut.innerHTML = `<div class="error-banner">${esc(err.message)}</div>`;
+      }
+    });
+  }
 
   // Wire player name persistence
   const nameInput = container.querySelector("#entry-player-name");
@@ -1709,7 +2000,7 @@ function renderEntryPortal() {
   container.querySelector("#clear-draft-btn")?.addEventListener("click", () => {
     openDialog({
       title: "Clear Draft Roster?",
-      bodyHtml: `<p>Remove all ${state.draft.picks.length} picks currently in your draft?</p>`,
+      bodyHtml: `<p>Remove all ${state.draft.picks.length} picks currently in your draft editor?</p>`,
       footerHtml: `
         <button type="button" class="btn btn-secondary" data-dialog-close autofocus>Cancel</button>
         <button type="button" class="btn btn-primary" id="confirm-clear-draft">Clear All</button>
@@ -1725,11 +2016,92 @@ function renderEntryPortal() {
     });
   });
 
-  // Submit button -> validate & open confirmation dialog
+  // Save Partial List button -> saves 1-20 picks to cloud (with optional password if provided)
+  container.querySelector("#save-partial-btn").addEventListener("click", async (e) => {
+    const errBox = container.querySelector("#entry-error-box");
+    const playerName = (container.querySelector("#entry-player-name").value || "").trim();
+    const optPassword = (entryPwInput.value || "").trim();
+    state.draft.playerName = playerName;
+    state.draft.password = optPassword;
+    saveDraftToStorage(s.season);
+
+    if (playerName.length < 2) {
+      errBox.innerHTML = `<div class="error-banner">Please enter your Player / Team Name before saving progress.</div>`;
+      container.querySelector("#entry-player-name").focus();
+      return;
+    }
+    if (optPassword.length > 0 && optPassword.length < 3) {
+      errBox.innerHTML = `<div class="error-banner">Optional password must be at least 3 characters (or leave it blank).</div>`;
+      entryPwInput.focus();
+      return;
+    }
+    if (state.draft.picks.length < 1) {
+      errBox.innerHTML = `<div class="error-banner">Add at least 1 celebrity pick before saving your partial list.</div>`;
+      lookupInput.focus();
+      return;
+    }
+    errBox.innerHTML = "";
+
+    const btn = e.currentTarget;
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Saving to cloud…";
+    try {
+      const res = await fetch("/api/entries/draft", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          season: s.season,
+          playerName,
+          password: optPassword || undefined,
+          resumeCode: state.draft.resumeCode || undefined,
+          website: container.querySelector("#entry-website").value,
+          picks: state.draft.picks,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errBox.innerHTML = `<div class="error-banner">${esc(data.error || "Could not save partial draft.")}</div>`;
+        showToast(data.error || "Could not save partial draft.", true);
+        btn.disabled = false;
+        btn.textContent = origText;
+        return;
+      }
+      const keepPicks = [...state.draft.picks];
+      await loadSeason(s.season);
+      state.draft = {
+        playerName,
+        picks: keepPicks,
+        resumeCode: data.resumeCode || state.draft.resumeCode,
+        isComplete: Boolean(data.isComplete),
+        isSecret: Boolean(data.isSecret),
+        password: optPassword,
+      };
+      saveDraftToStorage(s.season);
+      renderAll();
+      showSavedCodeDialog({
+        season: s.season,
+        playerName,
+        pickCount: data.pickCount,
+        required,
+        isComplete: false,
+        isSecret: Boolean(data.isSecret),
+        resumeCode: data.resumeCode,
+      });
+    } catch {
+      btn.disabled = false;
+      btn.textContent = origText;
+      showToast("Network error while saving partial list.", true);
+    }
+  });
+
+  // Final Submit button -> validate all 20 picks & open confirmation dialog
   container.querySelector("#submit-roster-btn").addEventListener("click", () => {
     const errBox = container.querySelector("#entry-error-box");
     const playerName = (container.querySelector("#entry-player-name").value || "").trim();
+    const optPassword = (entryPwInput.value || "").trim();
     state.draft.playerName = playerName;
+    state.draft.password = optPassword;
     saveDraftToStorage(s.season);
 
     if (playerName.length < 2) {
@@ -1737,18 +2109,31 @@ function renderEntryPortal() {
       container.querySelector("#entry-player-name").focus();
       return;
     }
+    if (optPassword.length > 0 && optPassword.length < 3) {
+      errBox.innerHTML = `<div class="error-banner">Optional password must be at least 3 characters (or leave it blank).</div>`;
+      entryPwInput.focus();
+      return;
+    }
     if (state.draft.picks.length !== required) {
-      errBox.innerHTML = `<div class="error-banner">You have drafted ${state.draft.picks.length} of ${required} celebrities. Add ${required - state.draft.picks.length} more to seal your roster.</div>`;
+      errBox.innerHTML = `<div class="error-banner">You have drafted ${state.draft.picks.length} of ${required} celebrities. Use <strong>Save Partial List</strong> above to save now and come back later, or add ${required - state.draft.picks.length} more to complete all ${required} picks.</div>`;
       lookupInput.focus();
       return;
     }
     errBox.innerHTML = "";
 
+    const willBeSecret = Boolean(optPassword || state.draft.isSecret);
     const websiteTrap = container.querySelector("#entry-website").value;
     openDialog({
-      title: `Confirm & Seal ${s.season} Roster`,
+      title: `Confirm ${s.season} Roster (${required} Picks)`,
       bodyHtml: `
-        <p style="margin-top:0">Submitting as <strong>${esc(playerName)}</strong>. Once sealed, your 20 picks will stay hidden from all other contestants until <strong>Jan 4, ${esc(s.season)} 11:59 PM COT</strong>.</p>
+        <p style="margin-top:0">
+          Submitting as <strong>${esc(playerName)}</strong>.
+          ${
+            willBeSecret
+              ? `Your list will be <strong>password-protected &amp; kept secret</strong> from other players until <strong>Jan 4, ${esc(s.season)} 11:59 PM COT</strong>.`
+              : `No password set — your list will be visible on the Rosters tab, and you can still edit it anytime until <strong>Jan 4, ${esc(s.season)} 11:59 PM COT</strong>.`
+          }
+        </p>
         <ol class="roster-list" style="max-height:42vh;overflow-y:auto">
           ${state.draft.picks
             .map(
@@ -1766,13 +2151,13 @@ function renderEntryPortal() {
       `,
       footerHtml: `
         <button type="button" class="btn btn-secondary" data-dialog-close autofocus>Go Back &amp; Edit</button>
-        <button type="button" class="btn btn-primary" id="confirm-seal-btn">🔒 Seal My Roster</button>
+        <button type="button" class="btn btn-primary" id="confirm-seal-btn">${willBeSecret ? "🔒 Save Secret Roster" : "✓ Submit Roster"}</button>
       `,
       onOpen(dlg) {
         const btn = dlg.querySelector("#confirm-seal-btn");
         btn.addEventListener("click", async () => {
           btn.disabled = true;
-          btn.textContent = "Sealing…";
+          btn.textContent = "Submitting…";
           try {
             const res = await fetch("/api/entries", {
               method: "POST",
@@ -1780,6 +2165,8 @@ function renderEntryPortal() {
               body: JSON.stringify({
                 season: s.season,
                 playerName,
+                password: optPassword || undefined,
+                resumeCode: state.draft.resumeCode || undefined,
                 website: websiteTrap,
                 picks: state.draft.picks,
               }),
@@ -1792,14 +2179,31 @@ function renderEntryPortal() {
               return;
             }
             dlg.close("submitted");
-            state.draft = { playerName: "", picks: [] };
-            localStorage.removeItem(DRAFT_STORAGE_KEY + s.season);
+            const savedCode = data.resumeCode || state.draft.resumeCode;
+            const keepPicks = [...state.draft.picks];
             await loadSeason(s.season);
+            state.draft = {
+              playerName,
+              picks: keepPicks,
+              resumeCode: savedCode,
+              isComplete: true,
+              isSecret: Boolean(data.isSecret),
+              password: optPassword,
+            };
+            saveDraftToStorage(s.season);
             renderAll();
-            showToast(data.message || "Roster sealed successfully!");
+            showSavedCodeDialog({
+              season: s.season,
+              playerName,
+              pickCount: data.pickCount,
+              required,
+              isComplete: true,
+              isSecret: Boolean(data.isSecret),
+              resumeCode: savedCode,
+            });
           } catch {
             btn.disabled = false;
-            btn.textContent = "🔒 Seal My Roster";
+            btn.textContent = willBeSecret ? "🔒 Save Secret Roster" : "✓ Submit Roster";
             showToast("Network error while submitting roster.", true);
           }
         });
@@ -1998,10 +2402,10 @@ async function renderAdminView() {
                   <li class="lookup-item">
                     <div>
                       <strong>${esc(en.name)}</strong>
-                      <span class="stat-row-sub">· ${(en.picks || []).length} picks · Submitted ${esc(new Date(en.submittedAt).toLocaleString())}</span>
+                      <span class="stat-row-sub">· ${(en.picks || []).length}/20 picks · ${en.isComplete === false ? "Partial Draft" : "Complete"} · ${en.isSecret ? "🔒 Secret" : "👁️ Public"}${en.resumeCode ? ` · Code: ${esc(en.resumeCode)}` : ""}</span>
                     </div>
                     <div style="display:flex;gap:0.45rem">
-                      <button type="button" class="btn btn-secondary btn-sm" data-view-entry="${esc(en.id)}">Inspect 20 Picks</button>
+                      <button type="button" class="btn btn-secondary btn-sm" data-view-entry="${esc(en.id)}">Inspect Picks</button>
                       <button type="button" class="btn btn-secondary btn-sm" data-del-entry="${esc(en.id)}" data-del-name="${esc(en.name)}">Delete</button>
                     </div>
                   </li>`
@@ -2346,10 +2750,20 @@ async function init() {
     const url = new URL(window.location.href);
     const paramSeason = Number(url.searchParams.get("season"));
     const paramTab = url.searchParams.get("tab");
+    const paramResume = (url.searchParams.get("resume") || "").trim();
     const validYears = new Set(idx.seasons.map((s) => s.year));
     const initialYear = validYears.has(paramSeason) ? paramSeason : idx.defaultSeason;
 
     await loadSeason(initialYear);
+
+    if (paramResume && state.seasonData.status === "open" && !state.seasonData.entriesLocked) {
+      try {
+        const loaded = await resumeSavedDraft({ season: initialYear, resumeCode: paramResume });
+        showToast(`Loaded ${loaded.playerName}'s saved list (${loaded.picks.length} picks)!`);
+      } catch (e) {
+        showToast(e.message || "Resume link invalid or expired.", true);
+      }
+    }
 
     if (url.pathname === "/admin" || paramTab === "admin") {
       state.isAdminRoute = true;
