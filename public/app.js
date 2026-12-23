@@ -456,7 +456,7 @@ function renderMarquee() {
       const sealedCount = allEntries.filter((p) => p.isComplete !== false).length;
       const draftCount = allEntries.length - sealedCount;
       items.push(`✍️ ${s.season} ENTRY PORTAL OPEN — Save partial progress anytime & finalize all 20 picks by Jan 4, ${s.season} 11:59 PM COT`);
-      items.push(`🔒 ${sealedCount} roster${sealedCount === 1 ? "" : "s"} sealed${draftCount > 0 ? ` · ${draftCount} partial draft${draftCount === 1 ? "" : "s"} in progress` : ""} — All picks hidden until deadline`);
+      items.push(`🔒 ${sealedCount} complete roster${sealedCount === 1 ? "" : "s"}${draftCount > 0 ? ` · ${draftCount} partial list${draftCount === 1 ? "" : "s"} in progress` : ""} — Optional password keeps picks hidden until Jan 4`);
       items.push(`📜 Toggle "2026 Active" in the top bar anytime to follow the ongoing 2026 season (runs through Dec 31)`);
       items.push(`🤖 Automated Reaper Sentinel standing by via Cloudflare Cron + Wikidata + Workers AI`);
     } else {
