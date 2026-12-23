@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { scoreNameMatch } from "../src/wikidata";
+import { scoreNameMatch, cleanWikipediaTitle } from "../src/wikidata";
 
 describe("Celebrity search name matching", () => {
   it("matches by last name, partial word, and arbitrary mid-word substring", () => {
@@ -27,5 +27,11 @@ describe("Celebrity search name matching", () => {
     const unrelated = scoreNameMatch(["Wayne Gretzky"], "Kardash");
     expect(unrelated.matched).toBe(false);
     expect(unrelated.score).toBeLessThan(0);
+  });
+
+  it("cleans parenthetical disambiguation from Wikipedia article titles", () => {
+    expect(cleanWikipediaTitle("Mojtaba Khamenei")).toBe("Mojtaba Khamenei");
+    expect(cleanWikipediaTitle("John Smith (politician)")).toBe("John Smith");
+    expect(cleanWikipediaTitle("Steve Martin (actor, born 1945)")).toBe("Steve Martin");
   });
 });

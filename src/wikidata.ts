@@ -72,6 +72,10 @@ function buildWildcardQuery(cleaned: string): string {
   return tokens.join(" ");
 }
 
+export function cleanWikipediaTitle(title: string): string {
+  return title.replace(/\s*\([^)]*\)\s*$/, "").trim();
+}
+
 async function fetchWikipediaSearchQids(srsearch: string, limit: number): Promise<string[]> {
   if (!srsearch.trim()) return [];
   try {
@@ -79,8 +83,49 @@ async function fetchWikipediaSearchQids(srsearch: string, limit: number): Promis
     url.searchParams.set("action", "query");
     url.searchParams.set("generator", "search");
     url.searchParams.set("gsrsearch", srsearch);
+    url.searchParams.set("gsrenablerewrites", "1");
     url.searchParams.set("gsrnamespace", "0");
     url.searchParams.set("gsrlimit", String(limit));
+    url.searchParams.set("prop", "pageprops");
+    url.searchParams.set("ppprop", "wikibase_item");
+    url.searchParams.set("format", "json");
+
+    const res = await fetch(url.toString(), {
+      headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+    });
+    if (!res.ok) return [];
+    const json = (await res.json()) as {
+      query?: {
+        pages?: Record<
+          string,
+          { index?: number; pageprops?: { wikibase_item?: string } }
+        >;
+      };
+    };
+    const pages = Object.values(json.query?.pages ?? {}).sort(
+      (a, b) => (a.index ?? 999) - (b.index ?? 999)
+    );
+    const ids: string[] = [];
+    for (const p of pages) {
+      const qid = p.pageprops?.wikibase_item;
+      if (qid && /^Q\d+$/.test(qid)) ids.push(qid);
+    }
+    return ids;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchWikipediaFuzzyPrefixQids(query: string, limit: number): Promise<string[]> {
+  if (!query.trim()) return [];
+  try {
+    const url = new URL("https://en.wikipedia.org/w/api.php");
+    url.searchParams.set("action", "query");
+    url.searchParams.set("generator", "prefixsearch");
+    url.searchParams.set("gpssearch", query);
+    url.searchParams.set("gpsprofile", "fuzzy");
+    url.searchParams.set("gpsnamespace", "0");
+    url.searchParams.set("gpslimit", String(limit));
     url.searchParams.set("prop", "pageprops");
     url.searchParams.set("ppprop", "wikibase_item");
     url.searchParams.set("format", "json");
@@ -204,17 +249,19 @@ export async function searchCelebrities(query: string, referenceDate?: string): 
   const cleaned = sanitizeCirrusTerm(trimmed);
   const wildcard = buildWildcardQuery(cleaned);
 
-  // Fire three complementary Wikimedia searches in parallel:
+  // Fire four complementary Wikimedia searches in parallel:
   // 1. Wikipedia Living People (with trailing wildcard so last names & prefixes like "Giuliani", "Schwarzen", "Kardash" hit instantly)
-  // 2. General Wikipedia search (finds recently deceased public figures so we warn "ALREADY DECEASED", plus titles/nicknames like "King Charles")
-  // 3. Wikidata prefix entity search (exact labels & aliases)
-  const [wpLivingIds, wpGeneralIds, wbPrefixIds] = await Promise.all([
+  // 2. Wikipedia Fuzzy Prefixsearch (handles slight misspellings like "Mojtaba Khameini" -> "Mojtaba Khamenei" or "Rudy Guiliani")
+  // 3. General Wikipedia search (finds recently deceased public figures so we warn "ALREADY DECEASED", plus titles/nicknames like "King Charles")
+  // 4. Wikidata prefix entity search (exact labels & aliases)
+  const [wpLivingIds, wpFuzzyIds, wpGeneralIds, wbPrefixIds] = await Promise.all([
     wildcard ? fetchWikipediaSearchQids(`incategory:"Living people" ${wildcard}`, 12) : Promise.resolve([]),
+    fetchWikipediaFuzzyPrefixQids(trimmed, 8),
     cleaned ? fetchWikipediaSearchQids(cleaned, 12) : Promise.resolve([]),
     fetchWikidataPrefixQids(trimmed, 8),
   ]);
 
-  let orderedIds = Array.from(new Set([...wpLivingIds, ...wpGeneralIds, ...wbPrefixIds])).slice(0, 28);
+  let orderedIds = Array.from(new Set([...wpFuzzyIds, ...wpLivingIds, ...wpGeneralIds, ...wbPrefixIds])).slice(0, 30);
   let entities = await fetchWikidataEntities(orderedIds);
 
   const refDate = referenceDate || new Date().toISOString().slice(0, 10);
@@ -236,7 +283,9 @@ export async function searchCelebrities(query: string, referenceDate?: string): 
 
       const label = ent.labels?.en?.value?.trim();
       const wikiTitle = ent.sitelinks?.enwiki?.title;
-      const canonicalName = label || wikiTitle || "";
+      // Prefer the English Wikipedia article title (heavily patrolled/protected against vandalism)
+      // over the unmoderated Wikidata label (which can be vandalized on high-profile figures).
+      const canonicalName = (wikiTitle ? cleanWikipediaTitle(wikiTitle) : "") || label || "";
       if (!canonicalName) continue;
 
       const birthDate = parseWikidataTime(ent.claims?.P569);
@@ -247,14 +296,16 @@ export async function searchCelebrities(query: string, referenceDate?: string): 
         : null;
 
       const aliases = (ent.aliases?.en ?? []).map((a) => a.value ?? "").filter(Boolean);
-      const candidateNames = [canonicalName, ...(wikiTitle ? [wikiTitle] : []), ...aliases];
+      const candidateNames = [canonicalName, ...(wikiTitle ? [wikiTitle] : []), ...(label ? [label] : []), ...aliases];
       const match = scoreNameMatch(candidateNames, trimmed);
+      const fuzzyIdx = wpFuzzyIds.indexOf(id);
 
       const sitelinkCount = Object.keys(ent.sitelinks ?? {}).length;
-      let score = match.score + Math.min(sitelinkCount, 180);
+      let score = (match.matched ? match.score : fuzzyIdx !== -1 ? 110 : match.score) + Math.min(sitelinkCount, 180);
       if (wikiTitle) score += 20;
       if (!alreadyDeceased) score += 35;
 
+      if (fuzzyIdx !== -1) score += Math.max(0, 60 - fuzzyIdx * 6);
       const livingIdx = wpLivingIds.indexOf(id);
       if (livingIdx !== -1) score += Math.max(0, 55 - livingIdx * 4);
       const generalIdx = wpGeneralIds.indexOf(id);
@@ -265,7 +316,7 @@ export async function searchCelebrities(query: string, referenceDate?: string): 
       if (regexIdx !== -1) score += Math.max(0, 45 - regexIdx * 4);
 
       scored.push({
-        nameMatched: match.matched,
+        nameMatched: match.matched || fuzzyIdx !== -1,
         score,
         result: {
           wikidataId: ent.id,
@@ -309,7 +360,7 @@ export async function searchCelebrities(query: string, referenceDate?: string): 
     }
   }
 
-  // If we have direct name/alias matches, drop unrelated people who only matched via article body text
+  // If we have direct name/alias/fuzzy matches, drop unrelated people who only matched via article body text
   const directMatches = scored.filter((s) => s.nameMatched);
   const finalPool = directMatches.length > 0 ? directMatches : scored;
 
