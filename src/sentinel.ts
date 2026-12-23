@@ -113,7 +113,7 @@ async function evaluateWithWorkersAi(
         .join("\n");
 
       const prompt = [
-        `You are Reaper Sentinel, a factual news monitor tracking real deaths and serious medical/health events for public figures.`,
+        `You are the Grim News Feed, a factual news monitor tracking real deaths and serious medical/health events for public figures.`,
         `Subject: ${celebrityName}${age !== null ? ` (age ${age})` : ""}.`,
         `Recent headlines (last 7 days):`,
         headlineList,
@@ -122,7 +122,7 @@ async function evaluateWithWorkersAi(
         `- Ignore celebrity death hoaxes unless major outlets are explicitly debunking a viral rumor.`,
         `- Ignore movie roles, fictional characters, old retrospectives, or unrelated people with a similar name.`,
         `- Only mark relevant=true if there is a real recent death report, hospitalization, ICU admission, cancer/terminal diagnosis, stroke, heart attack, major surgery, or major public health scare about ${celebrityName}.`,
-        `- Return ONLY valid JSON with no markdown fences: {"relevant":boolean,"severity":"death_report"|"serious_health"|"none","headlineIndex":number,"summary":"One concise factual sentence starting with 'Sentinel Alert: '"}`,
+        `- Return ONLY valid JSON with no markdown fences: {"relevant":boolean,"severity":"death_report"|"serious_health"|"none","headlineIndex":number,"summary":"One concise factual sentence starting with 'Grim News Feed: '"}`,
       ].join("\n");
 
       const aiRes = (await env.AI.run("@cf/meta/llama-3.1-8b-instruct-fast", {
@@ -145,9 +145,9 @@ async function evaluateWithWorkersAi(
             parsed.headlineIndex < candidateItems.length
               ? parsed.headlineIndex
               : 0;
-          const summaryText = parsed.summary.trim().startsWith("Sentinel Alert:")
+          const summaryText = parsed.summary.trim().startsWith("Grim News Feed:")
             ? parsed.summary.trim()
-            : `Sentinel Alert: ${parsed.summary.trim()}`;
+            : `Grim News Feed: ${parsed.summary.trim()}`;
           return {
             relevant: true,
             severity: parsed.severity === "death_report" ? "death_report" : "serious_health",
@@ -174,7 +174,7 @@ async function evaluateWithWorkersAi(
   return {
     relevant: true,
     severity: /\b(died|dead at|passes away|passed away)\b/i.test(top.title) ? "death_report" : "serious_health",
-    summary: `Sentinel Alert: ${celebrityName}${ageSuffix} — ${top.title}`,
+    summary: `Grim News Feed: ${celebrityName}${ageSuffix} — ${top.title}`,
     headlineIndex: 0,
   };
 }
@@ -336,7 +336,7 @@ export async function runSentinelScan(env: Env, season: number): Promise<Sentine
       } else {
         // Wikidata has a P570 date not yet corroborated by Wikipedia summary -> raise high-priority Sentinel Alert
         const fp = await sha256Hex(`wikidata-unverified:${season}:${target.canonicalName}:${check.deathDate}`);
-        const msg = `Sentinel Alert: Wikidata lists a possible death date (${check.deathDate}) for ${target.canonicalName}; awaiting Wikipedia/commissioner verification.`;
+        const msg = `Grim News Feed: Wikidata lists a possible death date (${check.deathDate}) for ${target.canonicalName}; awaiting Wikipedia/commissioner verification.`;
         const inserted = await env.DB.prepare(
           `INSERT OR IGNORE INTO sentinel_events
            (id, season, event_type, celebrity, canonical_name, message, source_url, source_title, fingerprint, created_at)

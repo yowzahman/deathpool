@@ -20,8 +20,10 @@ const state = {
   draft: {
     playerName: "",
     picks: [], // [{ displayName, canonicalName, wikidataId, birthDate, ageAtStart }]
-    resumeCode: "",
+    loadedFromCloud: false,
     isComplete: false,
+    isSecret: false,
+    password: "",
   },
   countdownTimer: null,
 };
@@ -458,9 +460,9 @@ function renderMarquee() {
       items.push(`✍️ ${s.season} ENTRY PORTAL OPEN — Save partial progress anytime & finalize all 20 picks by Jan 4, ${s.season} 11:59 PM COT`);
       items.push(`🔒 ${sealedCount} complete roster${sealedCount === 1 ? "" : "s"}${draftCount > 0 ? ` · ${draftCount} partial list${draftCount === 1 ? "" : "s"} in progress` : ""} — Optional password keeps picks hidden until Jan 4`);
       items.push(`📜 Toggle "2026 Active" in the top bar anytime to follow the ongoing 2026 season (runs through Dec 31)`);
-      items.push(`🤖 Automated Reaper Sentinel standing by via Cloudflare Cron + Wikidata + Workers AI`);
+      items.push(`🤖 Automated Grim News Feed standing by via Cloudflare Cron + Wikidata + Workers AI`);
     } else {
-      items.push(`💀 DEATH POOL ${state.currentYear} — The Reaper Sentinel is watching`);
+      items.push(`💀 DEATH POOL ${state.currentYear} — The Grim News Feed is watching`);
       items.push(`⚖️ Scoring: 100 - Age at Death + 7 Bonus Categories`);
     }
   }
@@ -961,20 +963,20 @@ function renderSentinel() {
   const lastRun = (s.sentinelRuns || [])[0];
   const runStatusText =
     s.status === "archived"
-      ? `Archived ${s.season} Sentinel Intelligence Log`
+      ? `Archived ${s.season} Grim News Feed Log`
       : s.status === "in_progress"
         ? `${s.season} Season In Progress (active through Dec 31, ${s.season}) — Archive locks after Dec 31`
         : lastRun
           ? `Last Automated Cloud Scan: ${new Date(lastRun.started_at).toLocaleString()} — ${lastRun.summary}`
-          : `Automated Cloud Sentinel runs every 6 hours via Cloudflare Cron + Wikidata + Google News RSS + Workers AI`;
+          : `Automated Grim News Feed scans every 6 hours via Cloudflare Cron + Wikidata + Google News RSS + Workers AI`;
 
   container.innerHTML = `
     <div class="section-header">
       <div>
-        <h2 class="section-title">Reaper Sentinel</h2>
+        <h2 class="section-title">Grim News Feed</h2>
         <p class="section-subtitle">Automated Health &amp; Death Intelligence (${esc(s.season)})</p>
       </div>
-      <div class="segmented-radios" role="group" aria-label="Filter Sentinel events">
+      <div class="segmented-radios" role="group" aria-label="Filter Grim News Feed events">
         <label><input type="radio" name="sentFilter" value="ALL" class="visually-hidden" ${state.sentinelFilter === "ALL" ? "checked" : ""}><span>All (${allEvents.length})</span></label>
         <label><input type="radio" name="sentFilter" value="DEATH" class="visually-hidden" ${state.sentinelFilter === "DEATH" ? "checked" : ""}><span>💀 Deaths (${allEvents.filter((e) => e.type === "death").length})</span></label>
         <label><input type="radio" name="sentFilter" value="ALERT" class="visually-hidden" ${state.sentinelFilter === "ALERT" ? "checked" : ""}><span>⚡ Alerts (${allEvents.filter((e) => e.type === "alert").length})</span></label>
@@ -987,7 +989,7 @@ function renderSentinel() {
 
     ${
       filtered.length === 0
-        ? `<div class="empty-state">All quiet on the Reaper Sentinel front for ${esc(s.season)}. Once 2027 rosters are submitted, automated 6-hour scans monitor Wikidata &amp; breaking health news continuously.</div>`
+        ? `<div class="empty-state">All quiet on the Grim News Feed for ${esc(s.season)}. Once 2027 rosters are submitted, automated 6-hour scans monitor Wikidata &amp; breaking health news continuously.</div>`
         : `<div class="timeline">
             ${filtered
               .map(
@@ -1228,7 +1230,7 @@ function renderRules() {
       <ul class="protocol-list">
         <li><strong>Eligible Deaths:</strong> Must occur from <strong>${esc(r.eligibleWindow)}</strong>.</li>
         <li><strong>Deadlines:</strong> ${esc(r.deadline)}</li>
-        <li><strong>Reporting &amp; Sentinel:</strong> ${esc(r.reporting)}</li>
+        <li><strong>Reporting &amp; Grim News Feed:</strong> ${esc(r.reporting)}</li>
         <li><strong>The Golden Rule:</strong> <span style="color:#fca5a5;font-weight:700">${esc(r.goldenRule)}</span></li>
       </ul>
     </div>
@@ -1429,10 +1431,10 @@ function loadDraftFromStorage(year) {
       if (parsed && Array.isArray(parsed.picks)) {
         state.draft = {
           playerName: parsed.playerName || "",
-          picks: parsed.picks.slice(0, 20),
-          resumeCode: parsed.resumeCode || "",
+          picks: parsed.isSecret ? [] : parsed.picks.slice(0, 20),
+          loadedFromCloud: false,
           isComplete: Boolean(parsed.isComplete),
-          isSecret: Boolean(parsed.isSecret),
+          isSecret: false,
           password: "",
         };
         return;
@@ -1441,37 +1443,24 @@ function loadDraftFromStorage(year) {
   } catch {
     // ignore storage errors
   }
-  state.draft = { playerName: "", picks: [], resumeCode: "", isComplete: false, isSecret: false, password: "" };
+  state.draft = { playerName: "", picks: [], loadedFromCloud: false, isComplete: false, isSecret: false, password: "" };
 }
 
 function saveDraftToStorage(year) {
   try {
-    // Never store raw password in localStorage
-    const { password: _omit, ...safeDraft } = state.draft;
+    // Never persist password-protected picks in localStorage so returning users must enter their password
+    if (state.draft.isSecret || state.draft.password) {
+      localStorage.removeItem(DRAFT_STORAGE_KEY + year);
+      return;
+    }
+    const { password: _omit, loadedFromCloud: _omitLoaded, ...safeDraft } = state.draft;
     localStorage.setItem(DRAFT_STORAGE_KEY + year, JSON.stringify(safeDraft));
   } catch {
     // ignore
   }
 }
 
-function buildResumeUrl(season, code) {
-  const url = new URL(window.location.origin + "/");
-  url.searchParams.set("season", String(season));
-  url.searchParams.set("tab", "entry");
-  url.searchParams.set("resume", code);
-  return url.toString();
-}
-
-async function copyTextToClipboard(text, successMsg) {
-  try {
-    await navigator.clipboard.writeText(text);
-    showToast(successMsg);
-  } catch {
-    showToast("Copy failed — please select and copy manually.", true);
-  }
-}
-
-async function resumeSavedDraft({ season, playerName = "", password = "", resumeCode = "" }) {
+async function resumeSavedDraft({ season, playerName = "", password = "" }) {
   const res = await fetch("/api/entries/resume", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1479,7 +1468,6 @@ async function resumeSavedDraft({ season, playerName = "", password = "", resume
       season,
       playerName: playerName || undefined,
       password: password || undefined,
-      resumeCode: resumeCode || undefined,
     }),
   });
   const data = await res.json();
@@ -1491,7 +1479,7 @@ async function resumeSavedDraft({ season, playerName = "", password = "", resume
   state.draft = {
     playerName: data.playerName || "",
     picks: Array.isArray(data.picks) ? data.picks : [],
-    resumeCode: data.resumeCode || "",
+    loadedFromCloud: true,
     isComplete: Boolean(data.isComplete),
     isSecret: Boolean(data.isSecret),
     password: password || "",
@@ -1500,8 +1488,7 @@ async function resumeSavedDraft({ season, playerName = "", password = "", resume
   return data;
 }
 
-function showSavedCodeDialog({ season, playerName, pickCount, required, isComplete, isSecret, resumeCode }) {
-  const resumeUrl = buildResumeUrl(season, resumeCode);
+function showSavedDialog({ season, playerName, pickCount, required, isComplete, isSecret }) {
   openDialog({
     title: isComplete ? `${season} Roster Saved!` : `Partial Progress Saved (${pickCount}/${required})`,
     bodyHtml: `
@@ -1512,31 +1499,18 @@ function showSavedCodeDialog({ season, playerName, pickCount, required, isComple
             : `<strong>${esc(playerName)}</strong>'s partial list of <strong>${pickCount} of ${required} picks</strong> is saved in the cloud${isSecret ? " and <strong>kept secret with your password</strong>" : ""}. Come back anytime before <strong>Jan 4, ${esc(season)} at 11:59 PM COT</strong> to add your remaining ${required - pickCount} pick${required - pickCount === 1 ? "" : "s"}!`
         }
       </p>
-      <div class="card card-crimson" style="margin:1rem 0;text-align:center">
-        <div class="stat-row-sub" style="letter-spacing:0.12em">QUICK RESUME CODE${isSecret ? " (OR USE YOUR NAME + PASSWORD)" : " (OR JUST SELECT YOUR NAME)"}</div>
-        <div style="font-family:var(--font-mono);font-size:1.75rem;font-weight:700;color:var(--amber-bright);letter-spacing:0.14em;margin:0.35rem 0">${esc(resumeCode)}</div>
-        <div class="form-hint" style="margin-bottom:0.85rem">
+      <div class="card card-crimson" style="margin:1rem 0">
+        <div class="stat-row-sub" style="letter-spacing:0.1em;margin-bottom:0.35rem">HOW TO COME BACK &amp; EDIT LATER</div>
+        <p style="margin:0;font-size:0.9rem;color:var(--text-secondary)">
           ${
             isSecret
-              ? "To come back later on any device, select your name and enter your password—or use this private Resume Link."
-              : "To come back later on any device, simply select your name under 'Continue a Saved List' (no password needed)—or bookmark this link."
+              ? `Just return to this page on any device, select <strong>${esc(playerName)}</strong> from the team dropdown at the top, and enter the password you chose to view and edit your list.`
+              : `Just return to this page on any device and select <strong>${esc(playerName)}</strong> from the team dropdown at the top — no password needed!`
           }
-        </div>
-        <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:0.5rem">
-          <button type="button" class="btn btn-amber btn-sm" id="dlg-copy-code">📋 Copy Code</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="dlg-copy-link">🔗 Copy Resume Link</button>
-        </div>
+        </p>
       </div>
     `,
     footerHtml: `<button type="button" class="btn btn-primary" data-dialog-close autofocus>Got It</button>`,
-    onOpen(dlg) {
-      dlg.querySelector("#dlg-copy-code").addEventListener("click", () => {
-        copyTextToClipboard(resumeCode, `Copied Resume Code: ${resumeCode}`);
-      });
-      dlg.querySelector("#dlg-copy-link").addEventListener("click", () => {
-        copyTextToClipboard(resumeUrl, "Copied resume link!");
-      });
-    },
   });
 }
 
@@ -1575,7 +1549,7 @@ function renderEntryPortal() {
   const draftCount = players.length - completeCount;
   const submittedNames = players.map((p) => p.name);
   const suggestions = (s.returningPlayers || []).filter((n) => !submittedNames.some((sn) => sn.toLowerCase() === n.toLowerCase()));
-  const activeCode = state.draft.resumeCode || "";
+  const loadedFromCloud = Boolean(state.draft.loadedFromCloud && state.draft.playerName);
 
   container.innerHTML = `
     <div class="card card-crimson entry-hero">
@@ -1587,7 +1561,7 @@ function renderEntryPortal() {
           Entries close and all rosters lock on <strong>Jan 4, ${esc(s.season)} at 11:59 PM COT</strong>.
         </p>
         <div class="success-banner" style="margin:0.85rem 0 0;background:rgba(245,158,11,0.12);border-color:rgba(251,191,36,0.45);color:#fef3c7">
-          <strong>Start now, finish later:</strong> You don't need all ${required} picks today! You can save a <strong>partial list (1–${required - 1} picks)</strong> at any time and come back later—from this browser or any other device—to add or swap picks until rosters lock on Jan 4. Want to keep your picks hidden from others until Jan 4? Just add an <strong>optional password</strong> below.
+          <strong>Start now, finish later:</strong> You don't need all ${required} picks today! You can save a <strong>partial list (1–${required - 1} picks)</strong> at any time and come back later—just select your team name below to add or swap picks until rosters lock on Jan 4. Want to keep your picks hidden from others until Jan 4? Just add an <strong>optional password</strong> below.
         </div>
       </div>
       <div class="countdown-box">
@@ -1600,55 +1574,39 @@ function renderEntryPortal() {
     <!-- Resume Saved List Bar / Active Cloud Draft Banner -->
     <div class="card" style="margin-bottom:1.25rem;padding:0.95rem 1.15rem">
       ${
-        activeCode
+        loadedFromCloud
           ? `<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.75rem">
                <div>
                  <span class="archive-pill" style="background:rgba(16,185,129,0.2);border-color:rgba(16,185,129,0.5);color:#6ee7b7">☁️ SAVED LIST LOADED</span>
                  <span style="margin-inline-start:0.5rem;font-size:0.9rem">
                    <strong>${esc(state.draft.playerName)}</strong>
                    · ${state.draft.isSecret ? "🔒 Secret until Jan 4" : "👁️ Public"}
-                   · Code: <strong style="font-family:var(--font-mono);color:var(--amber-bright)">${esc(activeCode)}</strong>
                  </span>
                </div>
                <div style="display:flex;flex-wrap:wrap;gap:0.45rem">
-                 <button type="button" class="btn btn-amber btn-sm" id="copy-active-link-btn">🔗 Copy Resume Link</button>
-                 <button type="button" class="btn btn-secondary btn-sm" id="unlink-draft-btn">Switch Player / Start New</button>
+                 <button type="button" class="btn btn-secondary btn-sm" id="unlink-draft-btn">Switch Team / Start New</button>
                </div>
              </div>`
           : `<form id="resume-draft-form" style="display:flex;flex-wrap:wrap;align-items:flex-end;gap:0.75rem">
-               <div style="flex:1 1 220px">
+               <div style="flex:1 1 260px">
                  <label for="resume-player-select" style="display:block;font-family:var(--font-mono);font-size:0.74rem;letter-spacing:0.08em;color:var(--amber-bright);margin-bottom:0.25rem">
-                   RETURNING? CONTINUE A SAVED PARTIAL LIST OR EDIT YOUR PICKS
+                   RETURNING? SELECT YOUR TEAM NAME TO CONTINUE A SAVED PARTIAL LIST OR EDIT YOUR PICKS
                  </label>
                  <select id="resume-player-select" class="dp-select">
-                   <option value="">Select a saved player list…</option>
+                   <option value="">${players.length > 0 ? "Select your team / player name…" : "No saved teams yet — start a new list below"}</option>
                    ${players
                      .map(
                        (p) =>
-                         `<option value="${esc(p.name)}" data-secret="${p.sealed ? "1" : "0"}">${esc(p.name)} — ${esc(p.pickCount || 0)}/${required} picks${p.sealed ? " (🔒 Password Required)" : " (No Password)"}</option>`
+                         `<option value="${esc(p.name)}" data-secret="${p.sealed ? "1" : "0"}">${p.sealed ? "🔒 " : ""}${esc(p.name)} — ${esc(p.pickCount || 0)}/${required} picks${p.sealed ? " (Password Required)" : ""}</option>`
                      )
                      .join("")}
                  </select>
                </div>
-               <div id="resume-pw-wrap" style="flex:0 1 210px" hidden>
-                 <label for="resume-pw-input" style="display:block;font-family:var(--font-mono);font-size:0.72rem;color:var(--text-muted);margin-bottom:0.25rem">LIST PASSWORD</label>
+               <div id="resume-pw-wrap" style="flex:0 1 240px" hidden>
+                 <label for="resume-pw-input" style="display:block;font-family:var(--font-mono);font-size:0.72rem;color:var(--text-muted);margin-bottom:0.25rem">OPTIONAL PASSWORD (REQUIRED FOR THIS TEAM)</label>
                  <input id="resume-pw-input" type="password" class="dp-input" placeholder="Enter your list password" autocomplete="off" />
                </div>
-               <div style="flex:0 1 170px">
-                 <label for="resume-code-input" style="display:block;font-family:var(--font-mono);font-size:0.72rem;color:var(--text-muted);margin-bottom:0.25rem">OR RESUME CODE</label>
-                 <input
-                   id="resume-code-input"
-                   type="text"
-                   class="dp-input"
-                   style="font-family:var(--font-mono);text-transform:uppercase;letter-spacing:0.06em"
-                   placeholder="ABCD-2345"
-                   maxlength="12"
-                   autocomplete="off"
-                   autocorrect="off"
-                   spellcheck="false"
-                 />
-               </div>
-               <button type="submit" class="btn btn-amber" id="resume-draft-btn">Load List</button>
+               <button type="submit" class="btn btn-amber" id="resume-draft-btn"${players.length === 0 ? " disabled" : ""}>Load List</button>
              </form>
              <div id="resume-error-box"></div>`
       }
@@ -1827,38 +1785,26 @@ function renderEntryPortal() {
   });
 
   // Wire Resume Saved List bar or active cloud draft controls
-  if (activeCode) {
-    container.querySelector("#copy-active-link-btn")?.addEventListener("click", () => {
-      copyTextToClipboard(buildResumeUrl(s.season, activeCode), "Copied resume link!");
-    });
+  if (loadedFromCloud) {
     container.querySelector("#unlink-draft-btn")?.addEventListener("click", () => {
-      state.draft = { playerName: "", picks: [], resumeCode: "", isComplete: false, isSecret: false, password: "" };
+      state.draft = { playerName: "", picks: [], loadedFromCloud: false, isComplete: false, isSecret: false, password: "" };
       localStorage.removeItem(DRAFT_STORAGE_KEY + s.season);
       renderEntryPortal();
-      showToast("Started fresh workspace. Your previously saved cloud list stays safe.");
+      showToast("Cleared form. Select any team name or start a new team below.");
     });
   } else {
     const sel = container.querySelector("#resume-player-select");
     const pwWrap = container.querySelector("#resume-pw-wrap");
     const pwResInput = container.querySelector("#resume-pw-input");
-    sel?.addEventListener("change", () => {
-      const opt = sel.selectedOptions[0];
-      const needsPw = opt?.dataset?.secret === "1";
-      pwWrap.hidden = !needsPw;
-      if (needsPw) pwResInput.focus();
-    });
+    const errOut = container.querySelector("#resume-error-box");
+    const btn = container.querySelector("#resume-draft-btn");
 
-    container.querySelector("#resume-draft-form")?.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const errOut = container.querySelector("#resume-error-box");
-      const btn = container.querySelector("#resume-draft-btn");
-      const selectedPlayer = (sel?.value || "").trim();
-      const pwVal = (pwResInput?.value || "").trim();
-      const codeVal = (container.querySelector("#resume-code-input")?.value || "").trim();
-      if (!selectedPlayer && !codeVal) {
-        errOut.innerHTML = `<div class="error-banner">Select your player name or enter a Resume Code to load a saved list.</div>`;
+    async function doLoadTeam(selectedPlayer, pwVal) {
+      if (!selectedPlayer) {
+        errOut.innerHTML = `<div class="error-banner">Select your team / player name first.</div>`;
         return;
       }
+      errOut.innerHTML = "";
       btn.disabled = true;
       btn.textContent = "Loading…";
       try {
@@ -1866,7 +1812,6 @@ function renderEntryPortal() {
           season: s.season,
           playerName: selectedPlayer,
           password: pwVal,
-          resumeCode: codeVal,
         });
         showToast(`Loaded ${loaded.playerName}'s list (${loaded.picks.length}/${required} picks)!`);
         renderEntryPortal();
@@ -1879,6 +1824,26 @@ function renderEntryPortal() {
         }
         errOut.innerHTML = `<div class="error-banner">${esc(err.message)}</div>`;
       }
+    }
+
+    sel?.addEventListener("change", () => {
+      const opt = sel.selectedOptions[0];
+      const selectedPlayer = (sel.value || "").trim();
+      const needsPw = opt?.dataset?.secret === "1";
+      errOut.innerHTML = "";
+      pwWrap.hidden = !needsPw;
+      if (needsPw) {
+        pwResInput.value = "";
+        pwResInput.focus();
+      } else if (selectedPlayer) {
+        // Public team with no password: bring up their single list immediately
+        doLoadTeam(selectedPlayer, "");
+      }
+    });
+
+    container.querySelector("#resume-draft-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      await doLoadTeam((sel?.value || "").trim(), (pwResInput?.value || "").trim());
     });
   }
 
@@ -2054,15 +2019,14 @@ function renderEntryPortal() {
           season: s.season,
           playerName,
           password: optPassword || undefined,
-          resumeCode: state.draft.resumeCode || undefined,
           website: container.querySelector("#entry-website").value,
           picks: state.draft.picks,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        errBox.innerHTML = `<div class="error-banner">${esc(data.error || "Could not save partial draft.")}</div>`;
-        showToast(data.error || "Could not save partial draft.", true);
+        errBox.innerHTML = `<div class="error-banner">${esc(data.error || "Could not save partial list.")}</div>`;
+        showToast(data.error || "Could not save partial list.", true);
         btn.disabled = false;
         btn.textContent = origText;
         return;
@@ -2072,21 +2036,20 @@ function renderEntryPortal() {
       state.draft = {
         playerName,
         picks: keepPicks,
-        resumeCode: data.resumeCode || state.draft.resumeCode,
+        loadedFromCloud: true,
         isComplete: Boolean(data.isComplete),
         isSecret: Boolean(data.isSecret),
         password: optPassword,
       };
       saveDraftToStorage(s.season);
       renderAll();
-      showSavedCodeDialog({
+      showSavedDialog({
         season: s.season,
         playerName,
         pickCount: data.pickCount,
         required,
         isComplete: false,
         isSecret: Boolean(data.isSecret),
-        resumeCode: data.resumeCode,
       });
     } catch {
       btn.disabled = false;
@@ -2166,7 +2129,6 @@ function renderEntryPortal() {
                 season: s.season,
                 playerName,
                 password: optPassword || undefined,
-                resumeCode: state.draft.resumeCode || undefined,
                 website: websiteTrap,
                 picks: state.draft.picks,
               }),
@@ -2179,27 +2141,25 @@ function renderEntryPortal() {
               return;
             }
             dlg.close("submitted");
-            const savedCode = data.resumeCode || state.draft.resumeCode;
             const keepPicks = [...state.draft.picks];
             await loadSeason(s.season);
             state.draft = {
               playerName,
               picks: keepPicks,
-              resumeCode: savedCode,
+              loadedFromCloud: true,
               isComplete: true,
               isSecret: Boolean(data.isSecret),
               password: optPassword,
             };
             saveDraftToStorage(s.season);
             renderAll();
-            showSavedCodeDialog({
+            showSavedDialog({
               season: s.season,
               playerName,
               pickCount: data.pickCount,
               required,
               isComplete: true,
               isSecret: Boolean(data.isSecret),
-              resumeCode: savedCode,
             });
           } catch {
             btn.disabled = false;
@@ -2246,7 +2206,7 @@ async function renderAdminView() {
     container.innerHTML = `
       <div class="card card-crimson" style="max-width:460px;margin:2rem auto">
         <h2 class="section-title" style="font-size:1.45rem;margin-bottom:0.35rem">Commissioner Crypt Access</h2>
-        <p class="section-subtitle" style="margin-bottom:1.15rem">Sign in to manage 2027 entries, lock/reveal rosters, confirm or undo deaths, trigger Sentinel scans, and export GitHub JSON snapshots.</p>
+        <p class="section-subtitle" style="margin-bottom:1.15rem">Sign in to manage 2027 entries, lock/reveal rosters, confirm or undo deaths, trigger Grim News Feed scans, and export GitHub JSON snapshots.</p>
         <form id="admin-login-form">
           <div class="control-group" style="margin-bottom:1rem">
             <label for="admin-password">Commissioner Password</label>
@@ -2310,7 +2270,7 @@ async function renderAdminView() {
       <div class="section-header" style="margin-bottom:0">
         <div>
           <h2 class="section-title">Commissioner Console — ${esc(d.season)}</h2>
-          <p class="section-subtitle">Manage sealed entries, death confirmations/undos, bonuses, automated Sentinel scans, and GitHub archive exports.</p>
+          <p class="section-subtitle">Manage entries, death confirmations/undos, bonuses, automated Grim News Feed scans, and GitHub archive exports.</p>
         </div>
         <div style="display:flex;gap:0.6rem;flex-wrap:wrap">
           <a href="/api/admin/export/${esc(d.season)}" class="btn btn-amber" download="${esc(d.season)}.json">⬇ Export ${esc(d.season)}.json</a>
@@ -2402,7 +2362,7 @@ async function renderAdminView() {
                   <li class="lookup-item">
                     <div>
                       <strong>${esc(en.name)}</strong>
-                      <span class="stat-row-sub">· ${(en.picks || []).length}/20 picks · ${en.isComplete === false ? "Partial Draft" : "Complete"} · ${en.isSecret ? "🔒 Secret" : "👁️ Public"}${en.resumeCode ? ` · Code: ${esc(en.resumeCode)}` : ""}</span>
+                      <span class="stat-row-sub">· ${(en.picks || []).length}/20 picks · ${en.isComplete === false ? "Partial List" : "Complete"} · ${en.isSecret ? "🔒 Secret" : "👁️ Public"}</span>
                     </div>
                     <div style="display:flex;gap:0.45rem">
                       <button type="button" class="btn btn-secondary btn-sm" data-view-entry="${esc(en.id)}">Inspect Picks</button>
@@ -2415,14 +2375,14 @@ async function renderAdminView() {
         }
       </div>
 
-      <!-- 4. Automated Sentinel Monitor & Manual Alerts -->
+      <!-- 4. Automated Grim News Feed Monitor & Manual Alerts -->
       <div class="card">
         <div class="admin-toolbar" style="margin-bottom:1rem">
           <div>
-            <h3 style="margin:0;font-family:var(--font-display);color:var(--amber-bright)">Automated Reaper Sentinel</h3>
+            <h3 style="margin:0;font-family:var(--font-display);color:var(--amber-bright)">Automated Grim News Feed</h3>
             <p class="form-hint" style="margin:0.2rem 0 0">Runs every 6 hours automatically on Cloudflare Cron (Wikidata auto-death + Google News RSS + Workers AI).</p>
           </div>
-          <button type="button" class="btn btn-amber" id="run-sentinel-btn">⚡ Run Sentinel Scan Now</button>
+          <button type="button" class="btn btn-amber" id="run-sentinel-btn">⚡ Run Grim News Feed Scan Now</button>
         </div>
 
         <form id="admin-alert-form" style="display:grid;grid-template-columns:200px 1fr auto;gap:0.6rem;align-items:end;margin-bottom:1rem">
@@ -2431,7 +2391,7 @@ async function renderAdminView() {
             <input id="alert-celeb" type="text" class="dp-input" placeholder="e.g. Joe Biden" />
           </div>
           <div class="control-group" style="min-width:0">
-            <label for="alert-msg">Post Manual Sentinel Alert</label>
+            <label for="alert-msg">Post Manual Grim News Feed Alert</label>
             <input id="alert-msg" type="text" class="dp-input" placeholder="Hospitalization or health update…" required />
           </div>
           <button type="submit" class="btn btn-secondary">Post Alert</button>
@@ -2454,7 +2414,7 @@ async function renderAdminView() {
 
         ${
           sentinelEvents.length > 0
-            ? `<div class="stat-row-sub" style="margin-bottom:0.4rem">ACTIVE SENTINEL ITEMS:</div>
+            ? `<div class="stat-row-sub" style="margin-bottom:0.4rem">ACTIVE GRIM NEWS FEED ITEMS:</div>
                <ul class="stat-list">
                  ${sentinelEvents
                    .slice(0, 10)
@@ -2490,7 +2450,7 @@ async function renderAdminView() {
       body: JSON.stringify({ season: d.season, entriesLocked: nextLocked }),
     });
     if (r.ok) {
-      showToast(nextLocked ? `${d.season} season locked & rosters revealed!` : `${d.season} entries re-opened & sealed.`);
+      showToast(nextLocked ? `${d.season} season locked & rosters revealed!` : `${d.season} entries re-opened.`);
       await loadSeason(d.season);
       renderAdminView();
     }
@@ -2558,7 +2518,7 @@ async function renderAdminView() {
       const en = entries.find((x) => x.id === btn.dataset.viewEntry);
       if (!en) return;
       openDialog({
-        title: `${en.name} — Sealed ${d.season} Picks`,
+        title: `${en.name} — ${d.season} Picks`,
         bodyHtml: `<ol class="roster-list">${(en.picks || [])
           .map(
             (pk) => `
@@ -2611,13 +2571,13 @@ async function renderAdminView() {
         body: JSON.stringify({ season: d.season }),
       });
       const out = await r.json();
-      showToast(out.summary || "Sentinel scan finished.");
+      showToast(out.summary || "Grim News Feed scan finished.");
       await loadSeason(d.season);
       renderAdminView();
     } catch {
-      showToast("Sentinel scan failed.", true);
+      showToast("Grim News Feed scan failed.", true);
       btn.disabled = false;
-      btn.textContent = "⚡ Run Sentinel Scan Now";
+      btn.textContent = "⚡ Run Grim News Feed Scan Now";
     }
   });
 
@@ -2632,7 +2592,7 @@ async function renderAdminView() {
       body: JSON.stringify({ season: d.season, celebrity: celeb, message: msg }),
     });
     if (r.ok) {
-      showToast("Sentinel alert posted.");
+      showToast("Grim News Feed alert posted.");
       await loadSeason(d.season);
       renderAdminView();
     }
@@ -2645,7 +2605,7 @@ async function renderAdminView() {
         credentials: "same-origin",
       });
       if (r.ok) {
-        showToast("Sentinel alert dismissed.");
+        showToast("Grim News Feed alert dismissed.");
         renderAdminView();
       }
     });
@@ -2750,20 +2710,10 @@ async function init() {
     const url = new URL(window.location.href);
     const paramSeason = Number(url.searchParams.get("season"));
     const paramTab = url.searchParams.get("tab");
-    const paramResume = (url.searchParams.get("resume") || "").trim();
     const validYears = new Set(idx.seasons.map((s) => s.year));
     const initialYear = validYears.has(paramSeason) ? paramSeason : idx.defaultSeason;
 
     await loadSeason(initialYear);
-
-    if (paramResume && state.seasonData.status === "open" && !state.seasonData.entriesLocked) {
-      try {
-        const loaded = await resumeSavedDraft({ season: initialYear, resumeCode: paramResume });
-        showToast(`Loaded ${loaded.playerName}'s saved list (${loaded.picks.length} picks)!`);
-      } catch (e) {
-        showToast(e.message || "Resume link invalid or expired.", true);
-      }
-    }
 
     if (url.pathname === "/admin" || paramTab === "admin") {
       state.isAdminRoute = true;

@@ -25,7 +25,7 @@
     "formula": "Points = 100 - (Age at Death)",
     "eligibleWindow": "Jan 5, 2027 thru Dec 31, 2027",
     "deadline": "All game times are Colombia Standard Time. Entries accepted through 11:59 PM Jan 4, 2027.",
-    "reporting": "Automated Reaper Sentinel monitors news and Wikidata around the clock; contestants may also report deaths and bonus eligibility.",
+    "reporting": "Automated Grim News Feed monitors news and Wikidata around the clock; contestants may also report deaths and bonus eligibility.",
     "goldenRule": "You may NOT kill the celebrity.",
     "bonuses": [
       { "id": "first_blood", "name": "First Blood", "points": 10, "color": "red", "description": "First death of the pool." },

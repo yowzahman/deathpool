@@ -63,24 +63,6 @@ interface SentinelEventRow {
 }
 
 const ADMIN_COOKIE = "dp_admin_session";
-const RESUME_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-
-function generateResumeCode(): string {
-  const bytes = new Uint8Array(8);
-  crypto.getRandomValues(bytes);
-  let raw = "";
-  for (let i = 0; i < 8; i++) {
-    raw += RESUME_ALPHABET[bytes[i] % RESUME_ALPHABET.length];
-  }
-  return `${raw.slice(0, 4)}-${raw.slice(4)}`;
-}
-
-function normalizeResumeCode(input: string | undefined | null): string {
-  if (!input) return "";
-  const cleaned = input.toUpperCase().replace(/[^A-Z0-9]/g, "");
-  if (cleaned.length !== 8) return "";
-  return `${cleaned.slice(0, 4)}-${cleaned.slice(4)}`;
-}
 
 function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes)
@@ -304,7 +286,6 @@ async function buildLiveSeasonPayload(
         isSecret,
         isComplete: row.is_complete !== 0,
         pickCount: picks.length,
-        ...(includeAdminDetails ? { resumeCode: row.resume_code } : {}),
         picks,
       });
     } else {
@@ -450,13 +431,12 @@ export default {
         return json({ results });
       }
 
-      // POST /api/entries/resume (Load a previously saved partial or complete draft by Player Name or Resume Code)
+      // POST /api/entries/resume (Load a team's single saved list by team/player name + optional password)
       if (pathname === "/api/entries/resume" && request.method === "POST") {
         const body = (await request.json().catch(() => null)) as {
           season?: number;
           playerName?: string;
           password?: string;
-          resumeCode?: string;
         } | null;
         if (!body) return json({ error: "Invalid JSON body" }, 400);
         const season = Number(body.season || env.ACTIVE_SEASON || "2027");
@@ -470,35 +450,26 @@ export default {
           return json({ error: `Entries for ${season} are now locked and can no longer be edited.` }, 403);
         }
 
-        const code = normalizeResumeCode(body.resumeCode);
         const nameSlug = slugifyPlayer((body.playerName ?? "").trim());
-
-        let row: EntryRow | null = null;
-        let matchedByCode = false;
-        if (code) {
-          row = await env.DB.prepare(`SELECT * FROM entries WHERE season = ? AND resume_code = ?`)
-            .bind(season, code)
-            .first<EntryRow>();
-          if (row) matchedByCode = true;
-        } else if (nameSlug) {
-          row = await env.DB.prepare(`SELECT * FROM entries WHERE season = ? AND player_slug = ?`)
-            .bind(season, nameSlug)
-            .first<EntryRow>();
-        } else {
-          return json({ error: "Select your player name or enter a Resume Code to load a saved list." }, 400);
+        if (!nameSlug) {
+          return json({ error: "Select your team / player name to load your list." }, 400);
         }
+
+        const row = await env.DB.prepare(`SELECT * FROM entries WHERE season = ? AND player_slug = ?`)
+          .bind(season, nameSlug)
+          .first<EntryRow>();
 
         if (!row) {
-          return json({ error: "No saved list found. Double-check the player name or Resume Code." }, 404);
+          return json({ error: "No saved list found for that team name." }, 404);
         }
 
-        // If the list is password-protected, require matching password (unless loaded via secret Resume Code link)
-        if (row.is_secret === 1 && row.password_hash && !matchedByCode) {
+        // If the team chose an optional password, require it before displaying their list
+        if (row.is_secret === 1 && row.password_hash) {
           const pw = (body.password ?? "").trim();
           if (!pw) {
             return json(
               {
-                error: `"${row.player_name}" protected this list with a password to keep it secret until Jan 4. Enter that password to load it.`,
+                error: `"${row.player_name}" protected this list with a password to keep it secret until Jan 4. Enter your password to load it.`,
                 passwordRequired: true,
               },
               401
@@ -508,7 +479,7 @@ export default {
           if (!ok) {
             return json(
               {
-                error: "Incorrect password for this secret list. Try again or ask the commissioner for help.",
+                error: "Incorrect password for this team's list. Try again or ask the commissioner for help.",
                 passwordRequired: true,
               },
               401
@@ -531,7 +502,6 @@ export default {
           picks,
           isComplete: row.is_complete !== 0,
           isSecret: row.is_secret === 1,
-          resumeCode: row.resume_code,
           updatedAt: row.updated_at,
         });
       }
@@ -544,7 +514,6 @@ export default {
           playerName?: string;
           password?: string;
           clearPassword?: boolean;
-          resumeCode?: string;
           website?: string; // honeypot
           picks?: Array<{
             displayName?: string;
@@ -578,12 +547,12 @@ export default {
 
         const playerName = (body.playerName ?? "").trim().replace(/\s+/g, " ");
         if (playerName.length < 2 || playerName.length > 60) {
-          return json({ error: "Please enter a player name between 2 and 60 characters." }, 400);
+          return json({ error: "Please enter a team / player name between 2 and 60 characters." }, 400);
         }
 
         const playerSlug = slugifyPlayer(playerName);
         if (!playerSlug) {
-          return json({ error: "Player name must include letters or numbers." }, 400);
+          return json({ error: "Team / player name must include letters or numbers." }, 400);
         }
 
         const rawPassword = (body.password ?? "").trim();
@@ -600,12 +569,12 @@ export default {
         }
         if (isDraftOnly) {
           if (body.picks.length < 1 || body.picks.length > requiredCount) {
-            return json({ error: `Partial drafts must contain between 1 and ${requiredCount} picks.` }, 400);
+            return json({ error: `Partial lists must contain between 1 and ${requiredCount} picks.` }, 400);
           }
         } else if (body.picks.length !== requiredCount) {
           return json(
             {
-              error: `You must submit all ${requiredCount} celebrity picks to finalize your roster (or use "Save Partial Progress" to finish later).`,
+              error: `You must submit all ${requiredCount} celebrity picks to finalize your roster (or use "Save Partial List" to finish later).`,
             },
             400
           );
@@ -648,46 +617,23 @@ export default {
         }
 
         const isComplete = !isDraftOnly && cleanedPicks.length === requiredCount ? 1 : 0;
-        const providedCode = normalizeResumeCode(body.resumeCode);
         const nowIso = new Date().toISOString();
 
-        // Check if updating an existing entry (by resumeCode OR by player_slug)
-        let existingRow: EntryRow | null = null;
-        let authorizedByCode = false;
-        if (providedCode) {
-          existingRow = await env.DB.prepare(`SELECT * FROM entries WHERE season = ? AND resume_code = ?`)
-            .bind(season, providedCode)
-            .first<EntryRow>();
-          if (existingRow) authorizedByCode = true;
-        }
-        if (!existingRow) {
-          existingRow = await env.DB.prepare(`SELECT * FROM entries WHERE season = ? AND player_slug = ?`)
-            .bind(season, playerSlug)
-            .first<EntryRow>();
-        }
+        // Each team has a single active list per season, keyed by player_slug
+        const existingRow = await env.DB.prepare(`SELECT * FROM entries WHERE season = ? AND player_slug = ?`)
+          .bind(season, playerSlug)
+          .first<EntryRow>();
 
         if (existingRow) {
-          // If the existing entry is password-protected, verify password (or valid resumeCode)
-          if (existingRow.is_secret === 1 && existingRow.password_hash && !authorizedByCode) {
+          // If the existing list is password-protected, verify password before updating
+          if (existingRow.is_secret === 1 && existingRow.password_hash) {
             if (!rawPassword || !(await verifyEntryPassword(rawPassword, existingRow.password_hash))) {
               return json(
                 {
-                  error: `"${existingRow.player_name}" already has a password-protected secret list. Load it first using "Continue a Saved List" above with your password.`,
+                  error: `"${existingRow.player_name}" already has a password-protected secret list. Select your team name at the top and enter your password first.`,
                 },
                 401
               );
-            }
-          }
-
-          // Check player_slug collision if renaming
-          if (existingRow.player_slug !== playerSlug) {
-            const clash = await env.DB.prepare(
-              `SELECT id, player_name FROM entries WHERE season = ? AND player_slug = ? AND id != ?`
-            )
-              .bind(season, playerSlug, existingRow.id)
-              .first<{ id: string; player_name: string }>();
-            if (clash) {
-              return json({ error: `Another entry already uses the name "${clash.player_name}".` }, 409);
             }
           }
 
@@ -697,26 +643,22 @@ export default {
             nextSecret = 0;
             nextHash = null;
           } else if (rawPassword.length > 0 && existingRow.is_secret === 0) {
-            // Player opted to add password secrecy to a previously public draft
+            // Team opted to add password secrecy to a previously public list
             nextSecret = 1;
             nextHash = await hashEntryPassword(rawPassword);
           }
 
-          const finalCode = existingRow.resume_code || generateResumeCode();
-
           await env.DB.prepare(
             `UPDATE entries
-             SET player_name = ?, player_slug = ?, picks_json = ?, is_complete = ?, is_secret = ?, password_hash = ?, resume_code = ?, updated_at = ?
+             SET player_name = ?, picks_json = ?, is_complete = ?, is_secret = ?, password_hash = ?, updated_at = ?
              WHERE id = ?`
           )
             .bind(
               playerName,
-              playerSlug,
               JSON.stringify(cleanedPicks),
               isComplete,
               nextSecret,
               nextHash,
-              finalCode,
               nowIso,
               existingRow.id
             )
@@ -740,7 +682,6 @@ export default {
             pickCount: cleanedPicks.length,
             isComplete: Boolean(isComplete),
             isSecret: Boolean(nextSecret),
-            resumeCode: finalCode,
             updatedAt: nowIso,
             message: isComplete
               ? `Your ${season} roster (${cleanedPicks.length}/${requiredCount}) is saved${nextSecret ? " and hidden with your password until Jan 4" : ""}!`
@@ -748,15 +689,14 @@ export default {
           });
         }
 
-        // Brand-new entry or partial draft
+        // Brand-new team list
         const id = crypto.randomUUID();
-        const resumeCode = generateResumeCode();
         const isSecret = rawPassword.length > 0 ? 1 : 0;
         const passwordHash = isSecret ? await hashEntryPassword(rawPassword) : null;
 
         await env.DB.prepare(
-          `INSERT INTO entries (id, season, player_name, player_slug, picks_json, is_complete, resume_code, is_secret, password_hash, submitted_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO entries (id, season, player_name, player_slug, picks_json, is_complete, is_secret, password_hash, submitted_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
           .bind(
             id,
@@ -765,7 +705,6 @@ export default {
             playerSlug,
             JSON.stringify(cleanedPicks),
             isComplete,
-            resumeCode,
             isSecret,
             passwordHash,
             nowIso,
@@ -792,7 +731,6 @@ export default {
             pickCount: cleanedPicks.length,
             isComplete: Boolean(isComplete),
             isSecret: Boolean(isSecret),
-            resumeCode,
             submittedAt: nowIso,
             message: isComplete
               ? `Your ${season} roster of ${cleanedPicks.length} souls is submitted${isSecret ? " and hidden with your password until Jan 4" : ""}!`
@@ -1048,9 +986,9 @@ export default {
           if (!body?.message?.trim()) return json({ error: "Alert message is required." }, 400);
           const season = Number(body.season || env.ACTIVE_SEASON || "2027");
           const id = crypto.randomUUID();
-          const msg = body.message.trim().startsWith("Sentinel Alert:")
+          const msg = body.message.trim().startsWith("Grim News Feed:")
             ? body.message.trim()
-            : `Sentinel Alert: ${body.message.trim()}`;
+            : `Grim News Feed: ${body.message.trim()}`;
           await env.DB.prepare(
             `INSERT INTO sentinel_events (id, season, event_type, celebrity, canonical_name, message, source_url, source_title, created_at)
              VALUES (?, ?, 'alert', ?, ?, ?, ?, 'Commissioner Alert', ?)`
