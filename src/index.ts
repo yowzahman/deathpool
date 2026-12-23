@@ -514,6 +514,7 @@ export default {
           playerName?: string;
           password?: string;
           clearPassword?: boolean;
+          createOnly?: boolean;
           website?: string; // honeypot
           picks?: Array<{
             displayName?: string;
@@ -569,12 +570,12 @@ export default {
         }
         if (isDraftOnly) {
           if (body.picks.length < 1 || body.picks.length > requiredCount) {
-            return json({ error: `Partial lists must contain between 1 and ${requiredCount} picks.` }, 400);
+            return json({ error: `Lists must contain between 1 and ${requiredCount} picks.` }, 400);
           }
         } else if (body.picks.length !== requiredCount) {
           return json(
             {
-              error: `You must submit all ${requiredCount} celebrity picks to finalize your roster (or use "Save Partial List" to finish later).`,
+              error: `You must draft all ${requiredCount} celebrities to complete your roster.`,
             },
             400
           );
@@ -616,7 +617,7 @@ export default {
           });
         }
 
-        const isComplete = !isDraftOnly && cleanedPicks.length === requiredCount ? 1 : 0;
+        const isComplete = cleanedPicks.length === requiredCount ? 1 : 0;
         const nowIso = new Date().toISOString();
 
         // Each team has a single active list per season, keyed by player_slug
@@ -625,6 +626,15 @@ export default {
           .first<EntryRow>();
 
         if (existingRow) {
+          if (body.createOnly) {
+            return json(
+              {
+                error: `A saved list for "${existingRow.player_name}" already exists. Select "${existingRow.player_name}" from the team dropdown above to edit it, or use a different team name.`,
+                existingTeam: existingRow.player_name,
+              },
+              409
+            );
+          }
           // If the existing list is password-protected, verify password before updating
           if (existingRow.is_secret === 1 && existingRow.password_hash) {
             if (!rawPassword || !(await verifyEntryPassword(rawPassword, existingRow.password_hash))) {

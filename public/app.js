@@ -26,6 +26,13 @@ const state = {
     password: "",
   },
   draftsBySeason: new Map(),
+  autoSave: {
+    status: "idle", // 'idle' | 'saving' | 'saved' | 'needs-name' | 'error'
+    message: "",
+    inFlight: false,
+    queued: false,
+    timer: null,
+  },
   countdownTimer: null,
 };
 
@@ -1476,8 +1483,214 @@ function saveDraftToStorage(year) {
 function syncDraftInputsFromDom() {
   const nameEl = document.getElementById("entry-player-name");
   const pwEl = document.getElementById("entry-optional-password");
-  if (nameEl) state.draft.playerName = nameEl.value;
-  if (pwEl) state.draft.password = pwEl.value;
+  if (nameEl && !nameEl.readOnly) state.draft.playerName = nameEl.value;
+  if (pwEl && !pwEl.readOnly) state.draft.password = pwEl.value;
+}
+
+function renderAutoSaveStatusEl() {
+  const el = document.getElementById("autosave-status");
+  if (!el) return;
+  const s = state.seasonData;
+  const required = s?.picksPerPlayer || 20;
+  const count = state.draft.picks.length;
+  const as = state.autoSave;
+
+  if (as.status === "saving") {
+    el.innerHTML = `<div class="success-banner" style="margin:0;background:rgba(245,158,11,0.12);border-color:rgba(251,191,36,0.45);color:#fef3c7">☁️ Saving changes automatically…</div>`;
+    return;
+  }
+  if (as.status === "error") {
+    el.innerHTML = `<div class="error-banner" style="margin:0;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.5rem">
+      <span>${esc(as.message || "Could not auto-save changes.")}</span>
+      <button type="button" class="btn btn-secondary btn-sm" id="retry-autosave-btn">Retry Save</button>
+    </div>`;
+    el.querySelector("#retry-autosave-btn")?.addEventListener("click", () => {
+      triggerAutoSave(state.currentYear);
+    });
+    return;
+  }
+  if (as.status === "needs-name") {
+    el.innerHTML = `<div class="success-banner" style="margin:0;background:rgba(245,158,11,0.12);border-color:rgba(251,191,36,0.45);color:#fef3c7">⚠️ Enter your <strong>Player / Team Name</strong> on the left to auto-save your ${count} pick${count === 1 ? "" : "s"} to the cloud.</div>`;
+    return;
+  }
+  if (as.status === "saved" || (state.draft.loadedFromCloud && count > 0)) {
+    const isFull = count >= required;
+    el.innerHTML = `<div class="success-banner" style="margin:0">
+      ✓ ${
+        isFull
+          ? `<strong>Complete ${required}/${required} roster saved automatically</strong>`
+          : `<strong>Progress saved automatically (${count} / ${required} picks)</strong>`
+      } · ${state.draft.isSecret ? "🔒 Secret until Jan 4" : "👁️ Visible on Rosters"}
+    </div>`;
+    return;
+  }
+  el.innerHTML = `<div class="form-hint" style="text-align:center;padding:0.5rem 0">☁️ Auto-save enabled — every pick you add or remove saves automatically.</div>`;
+}
+
+function scheduleAutoSave(season, delayMs = 650) {
+  if (state.autoSave.timer) clearTimeout(state.autoSave.timer);
+  state.autoSave.timer = setTimeout(() => {
+    state.autoSave.timer = null;
+    triggerAutoSave(season);
+  }, delayMs);
+}
+
+async function refreshSeasonDataSilently(season) {
+  try {
+    const data = await fetchJsonWithFallback(`/api/season/${season}`, `/data/${season}.json`);
+    if (state.currentYear === season) {
+      state.seasonData = data;
+      state.allSeasonsCache.set(season, data);
+      renderMarquee();
+      renderLeaderboard();
+      renderRosters();
+      renderAnalytics();
+    }
+  } catch {
+    // Non-fatal background refresh
+  }
+}
+
+async function triggerAutoSave(season, { clearPassword = false } = {}) {
+  if (state.autoSave.timer) {
+    clearTimeout(state.autoSave.timer);
+    state.autoSave.timer = null;
+  }
+  syncDraftInputsFromDom();
+
+  const s = state.seasonData;
+  if (!s || s.entriesLocked || s.status !== "open") return;
+
+  const playerName = (state.draft.playerName || "").trim();
+  const optPassword = (state.draft.password || "").trim();
+  const picks = state.draft.picks || [];
+  const required = s.picksPerPlayer || 20;
+
+  if (picks.length < 1) {
+    state.autoSave.status = "idle";
+    state.autoSave.message = "";
+    renderAutoSaveStatusEl();
+    return;
+  }
+  if (playerName.length < 2) {
+    state.autoSave.status = "needs-name";
+    state.autoSave.message = "";
+    renderAutoSaveStatusEl();
+    return;
+  }
+  if (!clearPassword && optPassword.length > 0 && optPassword.length < 3) {
+    state.autoSave.status = "error";
+    state.autoSave.message = "Optional password must be at least 3 characters (or leave it blank).";
+    renderAutoSaveStatusEl();
+    return;
+  }
+
+  // Prevent accidentally overwriting another team's list when starting a brand-new entry
+  if (!state.draft.loadedFromCloud) {
+    const existing = (s.players || []).find(
+      (p) => p.name.trim().toLowerCase() === playerName.toLowerCase()
+    );
+    if (existing) {
+      state.autoSave.status = "error";
+      state.autoSave.message = `A saved list for "${existing.name}" already exists — select "${existing.name}" in the dropdown above to edit it, or use a different team name.`;
+      renderAutoSaveStatusEl();
+      return;
+    }
+  }
+
+  if (state.autoSave.inFlight) {
+    state.autoSave.queued = true;
+    return;
+  }
+
+  state.autoSave.inFlight = true;
+  state.autoSave.status = "saving";
+  state.autoSave.message = "";
+  renderAutoSaveStatusEl();
+
+  const wasLoaded = Boolean(state.draft.loadedFromCloud);
+  const wasSecret = Boolean(state.draft.isSecret);
+  const wasComplete = Boolean(state.draft.isComplete);
+  const websiteTrap = document.getElementById("entry-website")?.value || "";
+
+  try {
+    const res = await fetch("/api/entries/draft", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        season,
+        playerName,
+        password: optPassword || undefined,
+        clearPassword: clearPassword || undefined,
+        createOnly: !wasLoaded,
+        website: websiteTrap,
+        picks,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      state.autoSave.status = "error";
+      state.autoSave.message = data.error || "Could not auto-save progress.";
+      renderAutoSaveStatusEl();
+      showToast(state.autoSave.message, true);
+      return;
+    }
+
+    const nextIsSecret = Boolean(data.isSecret);
+    const nextIsComplete = Boolean(data.isComplete);
+    state.draft.playerName = data.playerName || playerName;
+    state.draft.loadedFromCloud = true;
+    state.draft.isComplete = nextIsComplete;
+    state.draft.isSecret = nextIsSecret;
+    if (clearPassword && !nextIsSecret) {
+      state.draft.password = "";
+    }
+    state.draftsBySeason.set(season, { ...state.draft, picks: [...state.draft.picks] });
+    saveDraftToStorage(season);
+
+    state.autoSave.status = "saved";
+    state.autoSave.message = "";
+
+    await refreshSeasonDataSilently(season);
+
+    // Re-render Entry Portal if cloud-loaded or privacy state changed (e.g. newly created or newly password-hidden),
+    // otherwise update live status in place so celebrity search results & focus stay untouched!
+    if (!wasLoaded || wasSecret !== nextIsSecret || clearPassword) {
+      renderEntryPortal();
+    } else {
+      renderAutoSaveStatusEl();
+      const entriesChipWrap = document.getElementById("entry-so-far-chips");
+      if (entriesChipWrap && state.seasonData) {
+        const players = state.seasonData.players || [];
+        entriesChipWrap.innerHTML = players
+          .map((p) => {
+            const lockIcon = p.sealed ? "🔒" : "👁️";
+            return p.isComplete === false
+              ? `<span class="stat-pill stat-pill-amber">${lockIcon} ${esc(p.name)} (${esc(p.pickCount || 0)}/${required})</span>`
+              : `<span class="bonus-chip">${lockIcon} ${esc(p.name)} (${esc(p.pickCount || required)}/${required})</span>`;
+          })
+          .join("");
+      }
+    }
+
+    if (!wasComplete && nextIsComplete) {
+      showToast(`🎉 Complete ${required}/${required} roster saved automatically for ${state.draft.playerName}!`);
+    } else if (!wasSecret && nextIsSecret) {
+      showToast(`🔒 Password saved — ${state.draft.playerName}'s list is now hidden on Rosters until Jan 4!`);
+    } else if (clearPassword && !nextIsSecret) {
+      showToast(`👁️ Password removed — ${state.draft.playerName}'s list is now public on Rosters.`);
+    }
+  } catch {
+    state.autoSave.status = "error";
+    state.autoSave.message = "Network error while auto-saving.";
+    renderAutoSaveStatusEl();
+  } finally {
+    state.autoSave.inFlight = false;
+    if (state.autoSave.queued) {
+      state.autoSave.queued = false;
+      triggerAutoSave(season);
+    }
+  }
 }
 
 async function resumeSavedDraft({ season, playerName = "", password = "" }) {
@@ -1504,34 +1717,11 @@ async function resumeSavedDraft({ season, playerName = "", password = "" }) {
     isSecret: Boolean(data.isSecret),
     password: password || "",
   };
+  state.draftsBySeason.set(season, { ...state.draft, picks: [...state.draft.picks] });
+  state.autoSave.status = "saved";
+  state.autoSave.message = "";
   saveDraftToStorage(season);
   return data;
-}
-
-function showSavedDialog({ season, playerName, pickCount, required, isComplete, isSecret }) {
-  openDialog({
-    title: isComplete ? `${season} Roster Saved!` : `Partial Progress Saved (${pickCount}/${required})`,
-    bodyHtml: `
-      <p style="margin-top:0">
-        ${
-          isComplete
-            ? `<strong>${esc(playerName)}</strong>'s full roster of <strong>${required} souls</strong> is submitted${isSecret ? ` and <strong>kept secret with your password</strong> until rosters lock on <strong>Jan 4, ${esc(season)} at 11:59 PM COT</strong>` : ` (visible on the Rosters tab — editable until <strong>Jan 4, ${esc(season)} at 11:59 PM COT</strong>)`}.`
-            : `<strong>${esc(playerName)}</strong>'s partial list of <strong>${pickCount} of ${required} picks</strong> is saved in the cloud${isSecret ? " and <strong>kept secret with your password</strong>" : ""}. Come back anytime before <strong>Jan 4, ${esc(season)} at 11:59 PM COT</strong> to add your remaining ${required - pickCount} pick${required - pickCount === 1 ? "" : "s"}!`
-        }
-      </p>
-      <div class="card card-crimson" style="margin:1rem 0">
-        <div class="stat-row-sub" style="letter-spacing:0.1em;margin-bottom:0.35rem">HOW TO COME BACK &amp; EDIT LATER</div>
-        <p style="margin:0;font-size:0.9rem;color:var(--text-secondary)">
-          ${
-            isSecret
-              ? `Just return to this page on any device, select <strong>${esc(playerName)}</strong> from the team dropdown at the top, and enter the password you chose to view and edit your list.`
-              : `Just return to this page on any device and select <strong>${esc(playerName)}</strong> from the team dropdown at the top — no password needed!`
-          }
-        </p>
-      </div>
-    `,
-    footerHtml: `<button type="button" class="btn btn-primary" data-dialog-close autofocus>Got It</button>`,
-  });
 }
 
 function updateCountdownDisplay(deadlineIso) {
@@ -1581,7 +1771,7 @@ function renderEntryPortal() {
           Entries close and all rosters lock on <strong>Jan 4, ${esc(s.season)} at 11:59 PM COT</strong>.
         </p>
         <div class="success-banner" style="margin:0.85rem 0 0;background:rgba(245,158,11,0.12);border-color:rgba(251,191,36,0.45);color:#fef3c7">
-          <strong>Start now, finish later:</strong> You don't need all ${required} picks today! You can save a <strong>partial list (1–${required - 1} picks)</strong> at any time and come back later—just select your team name below to add or swap picks until rosters lock on Jan 4. Want to keep your picks hidden from others until Jan 4? Just add an <strong>optional password</strong> below.
+          <strong>Auto-saves every change:</strong> You don't need all ${required} picks today, and there's no Save button to click! Every pick you add or remove is <strong>saved automatically</strong>. Come back anytime before Jan 4—just select your team name below to continue. Want to keep your picks hidden from others until Jan 4? Just add an <strong>optional password</strong> below.
         </div>
       </div>
       <div class="countdown-box">
@@ -1597,7 +1787,7 @@ function renderEntryPortal() {
         loadedFromCloud
           ? `<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.75rem">
                <div>
-                 <span class="archive-pill" style="background:rgba(16,185,129,0.2);border-color:rgba(16,185,129,0.5);color:#6ee7b7">☁️ SAVED LIST LOADED</span>
+                 <span class="archive-pill" style="background:rgba(16,185,129,0.2);border-color:rgba(16,185,129,0.5);color:#6ee7b7">☁️ AUTO-SAVING TO CLOUD</span>
                  <span style="margin-inline-start:0.5rem;font-size:0.9rem">
                    <strong>${esc(state.draft.playerName)}</strong>
                    · ${state.draft.isSecret ? "🔒 Secret until Jan 4" : "👁️ Public"}
@@ -1655,7 +1845,9 @@ function renderEntryPortal() {
               maxlength="60"
               required
               autocomplete="name"
+              ${loadedFromCloud ? "readonly" : ""}
             />
+            ${loadedFromCloud ? `<span class="form-hint">Editing <strong>${esc(state.draft.playerName)}</strong>'s list (use <em>Switch Team / Start New</em> above to switch).</span>` : ""}
             <datalist id="returning-players-list">
               ${suggestions.map((n) => `<option value="${esc(n)}"></option>`).join("")}
             </datalist>
@@ -1671,11 +1863,12 @@ function renderEntryPortal() {
                 name="optionalPassword"
                 type="password"
                 class="dp-input"
-                placeholder="${state.draft.isSecret ? "Already protected with your password" : "Leave blank to skip password"}"
+                placeholder="${state.draft.isSecret ? "Protected with your password" : "Leave blank to skip password"}"
                 value="${esc(state.draft.password || "")}"
                 maxlength="80"
                 autocomplete="new-password"
                 aria-describedby="entry-pw-help"
+                ${state.draft.isSecret ? "readonly" : ""}
               />
               <button type="button" class="btn btn-secondary" id="toggle-entry-pw" aria-pressed="false" aria-label="Show optional password">Show</button>
             </div>
@@ -1727,7 +1920,7 @@ function renderEntryPortal() {
           players.length > 0
             ? `<div style="margin-top:1.25rem;border-top:1px solid var(--border-subtle);padding-top:0.9rem">
                  <div class="stat-row-sub" style="margin-bottom:0.45rem">${esc(s.season)} ENTRIES SO FAR:</div>
-                 <div class="bonus-chip-row">${players
+                 <div class="bonus-chip-row" id="entry-so-far-chips">${players
                    .map((p) => {
                      const lockIcon = p.sealed ? "🔒" : "👁️";
                      return p.isComplete === false
@@ -1756,7 +1949,7 @@ function renderEntryPortal() {
           <div class="progress-bar-fill" style="width:${pct}%"></div>
         </div>
 
-        <div id="entry-error-box"></div>
+        <div id="autosave-status" aria-live="polite" style="margin:0.75rem 0"></div>
 
         <ol class="draft-slots" id="draft-slots-list">
           ${Array.from({ length: required }, (_, i) => {
@@ -1776,14 +1969,8 @@ function renderEntryPortal() {
           }).join("")}
         </ol>
 
-        <div style="margin-top:1.15rem;display:flex;flex-direction:column;gap:0.6rem">
-          <button type="button" class="btn btn-amber" id="save-partial-btn">
-            💾 ${loadedFromCloud ? `Save Progress (${count} / ${required})` : `Save Partial List (${count} / ${required}) & Come Back Later`}
-          </button>
-          <button type="button" class="btn btn-primary" id="submit-roster-btn">
-            ✓ ${loadedFromCloud && state.draft.isComplete ? `Update Completed ${required}-Pick Roster` : `Submit Complete ${required}-Pick Roster for ${esc(s.season)}`}
-          </button>
-          <span class="form-hint" style="text-align:center">You can save with as few as 1 pick and come back anytime until Jan 4, ${esc(s.season)} 11:59 PM COT.</span>
+        <div style="margin-top:1rem;text-align:center">
+          <span class="form-hint">All changes save automatically. Come back anytime until Jan 4, ${esc(s.season)} 11:59 PM COT — once you reach ${required} picks, your roster is automatically marked complete!</span>
         </div>
       </div>
     </div>
@@ -1791,54 +1978,58 @@ function renderEntryPortal() {
 
   updateCountdownDisplay(s.entryDeadline);
   state.countdownTimer = setInterval(() => updateCountdownDisplay(s.entryDeadline), 1000);
+  renderAutoSaveStatusEl();
 
-  // Wire Optional Password show/hide, live privacy status, and memory (captures both typing and autofill)
+  // Wire Optional Password show/hide, live privacy status, and auto-save on password entry
   const entryPwInput = container.querySelector("#entry-optional-password");
   const entryPwToggle = container.querySelector("#toggle-entry-pw");
   const entryPwStatus = container.querySelector("#entry-pw-status");
-  const savePartialBtn = container.querySelector("#save-partial-btn");
 
   function refreshPrivacyStatus() {
     const pwVal = (entryPwInput.value || "").trim();
-    state.draft.password = entryPwInput.value;
-    const willBeSecret = state.draft.isSecret || pwVal.length >= 3;
-    if (savePartialBtn && !savePartialBtn.disabled) {
-      savePartialBtn.textContent = willBeSecret
-        ? loadedFromCloud
-          ? `🔒 Save Secret Progress (${count} / ${required})`
-          : `🔒 Save Secret Partial List (${count} / ${required}) & Come Back Later`
-        : loadedFromCloud
-          ? `💾 Save Progress (${count} / ${required})`
-          : `💾 Save Partial List (${count} / ${required}) & Come Back Later`;
+    if (!entryPwInput.readOnly) {
+      state.draft.password = entryPwInput.value;
     }
     if (!entryPwStatus) return;
     if (state.draft.isSecret) {
-      entryPwStatus.innerHTML = `<span style="color:#6ee7b7">🔒 <strong>Hidden on Rosters</strong> — password-protected until Jan 4, ${esc(s.season)}.</span>`;
-    } else if (pwVal.length >= 3) {
-      entryPwStatus.innerHTML = `<span style="color:#fde68a">⚠️ <strong>Password entered (not saved yet):</strong> click <strong>${loadedFromCloud ? "Save Secret Progress" : "Save Secret Partial List"}</strong> to hide your list on Rosters.</span>${
-        loadedFromCloud && count > 0
-          ? ` <button type="button" class="btn btn-amber btn-sm" id="quick-hide-now-btn" style="margin-inline-start:0.4rem;padding:0.2rem 0.55rem">🔒 Save &amp; Hide Now</button>`
-          : ""
-      }`;
-      entryPwStatus.querySelector("#quick-hide-now-btn")?.addEventListener("click", () => {
-        savePartialBtn?.click();
+      entryPwStatus.innerHTML = `<span style="color:#6ee7b7">🔒 <strong>Hidden on Rosters</strong> — password-protected until Jan 4, ${esc(s.season)}.</span> <button type="button" class="btn btn-secondary btn-sm" id="clear-pw-btn" style="margin-inline-start:0.4rem;padding:0.15rem 0.5rem;font-size:0.75rem">Remove Password</button>`;
+      entryPwStatus.querySelector("#clear-pw-btn")?.addEventListener("click", () => {
+        triggerAutoSave(s.season, { clearPassword: true });
       });
+    } else if (pwVal.length >= 3) {
+      entryPwStatus.innerHTML = `<span style="color:#fde68a">🔒 Password set — ${count > 0 ? "saving & hiding your list automatically…" : "your list will be hidden automatically as soon as you add your first pick."}</span>`;
     } else if (pwVal.length > 0) {
       entryPwStatus.innerHTML = `<span style="color:#fca5a5">⚠️ Password must be at least 3 characters (or leave blank).</span>`;
     } else {
-      entryPwStatus.innerHTML = `<span style="color:var(--text-muted)">👁️ No password set — picks will be visible on Rosters. Add a password above &amp; save to hide them until Jan 4.</span>`;
+      entryPwStatus.innerHTML = `<span style="color:var(--text-muted)">👁️ No password set — picks will be visible on Rosters. Enter a password above to automatically hide them until Jan 4.</span>`;
     }
   }
 
   refreshPrivacyStatus();
-  entryPwInput.addEventListener("input", () => {
-    refreshPrivacyStatus();
-    saveDraftToStorage(s.season);
-  });
-  entryPwInput.addEventListener("change", () => {
-    refreshPrivacyStatus();
-    saveDraftToStorage(s.season);
-  });
+  if (!state.draft.isSecret) {
+    entryPwInput.addEventListener("input", () => {
+      refreshPrivacyStatus();
+      saveDraftToStorage(s.season);
+      const pwVal = (entryPwInput.value || "").trim();
+      if (pwVal.length >= 3 && state.draft.picks.length > 0) {
+        scheduleAutoSave(s.season, 700);
+      }
+    });
+    entryPwInput.addEventListener("change", () => {
+      refreshPrivacyStatus();
+      saveDraftToStorage(s.season);
+      const pwVal = (entryPwInput.value || "").trim();
+      if (pwVal.length >= 3 && state.draft.picks.length > 0) {
+        triggerAutoSave(s.season);
+      }
+    });
+    entryPwInput.addEventListener("blur", () => {
+      const pwVal = (entryPwInput.value || "").trim();
+      if (pwVal.length >= 3 && state.draft.picks.length > 0 && !state.draft.isSecret) {
+        triggerAutoSave(s.season);
+      }
+    });
+  }
   entryPwToggle.addEventListener("click", () => {
     const showing = entryPwInput.type === "text";
     entryPwInput.type = showing ? "password" : "text";
@@ -1849,11 +2040,16 @@ function renderEntryPortal() {
   // Wire Resume Saved List bar or active cloud draft controls
   if (loadedFromCloud) {
     container.querySelector("#unlink-draft-btn")?.addEventListener("click", () => {
+      if (state.autoSave.timer) {
+        clearTimeout(state.autoSave.timer);
+        state.autoSave.timer = null;
+      }
       state.draft = { playerName: "", picks: [], loadedFromCloud: false, isComplete: false, isSecret: false, password: "" };
+      state.autoSave = { status: "idle", message: "", inFlight: false, queued: false, timer: null };
       state.draftsBySeason.delete(s.season);
       localStorage.removeItem(DRAFT_STORAGE_KEY + s.season);
       renderEntryPortal();
-      showToast("Cleared form. Select any team name or start a new team below.");
+      showToast("Switched out of team. Select any team name or start a new team below.");
     });
   } else {
     const sel = container.querySelector("#resume-player-select");
@@ -1910,12 +2106,22 @@ function renderEntryPortal() {
     });
   }
 
-  // Wire player name persistence
+  // Wire player name persistence + auto-save once a new team has picks
   const nameInput = container.querySelector("#entry-player-name");
-  nameInput.addEventListener("input", (e) => {
-    state.draft.playerName = e.target.value;
-    saveDraftToStorage(s.season);
-  });
+  if (!loadedFromCloud) {
+    nameInput.addEventListener("input", (e) => {
+      state.draft.playerName = e.target.value;
+      saveDraftToStorage(s.season);
+      if (state.draft.picks.length > 0 && e.target.value.trim().length >= 2) {
+        scheduleAutoSave(s.season, 750);
+      }
+    });
+    nameInput.addEventListener("blur", () => {
+      if (state.draft.picks.length > 0 && nameInput.value.trim().length >= 2) {
+        triggerAutoSave(s.season);
+      }
+    });
+  }
 
   // Wire Wikidata search (debounced + submit)
   const lookupInput = container.querySelector("#celeb-lookup-input");
@@ -2015,22 +2221,24 @@ function renderEntryPortal() {
     });
   });
 
-  // Remove pick buttons
+  // Remove pick buttons -> auto-save immediately
   container.querySelectorAll("[data-remove-pick]").forEach((btn) => {
     btn.addEventListener("click", () => {
       syncDraftInputsFromDom();
       const idx = Number(btn.dataset.removePick);
-      state.draft.picks.splice(idx, 1);
+      const removed = state.draft.picks.splice(idx, 1)[0];
       saveDraftToStorage(s.season);
       renderEntryPortal();
+      if (removed) showToast(`Removed ${removed.displayName}`);
+      triggerAutoSave(s.season);
     });
   });
 
   container.querySelector("#clear-draft-btn")?.addEventListener("click", () => {
     syncDraftInputsFromDom();
     openDialog({
-      title: "Clear Draft Roster?",
-      bodyHtml: `<p>Remove all ${state.draft.picks.length} picks currently in your draft editor?</p>`,
+      title: "Clear Draft Editor?",
+      bodyHtml: `<p>Clear all ${state.draft.picks.length} picks from the editor? Your new list will auto-save as soon as you add a pick.</p>`,
       footerHtml: `
         <button type="button" class="btn btn-secondary" data-dialog-close autofocus>Cancel</button>
         <button type="button" class="btn btn-primary" id="confirm-clear-draft">Clear All</button>
@@ -2038,207 +2246,11 @@ function renderEntryPortal() {
       onOpen(dlg) {
         dlg.querySelector("#confirm-clear-draft").addEventListener("click", () => {
           state.draft.picks = [];
+          state.autoSave.status = "idle";
+          state.autoSave.message = "";
           saveDraftToStorage(s.season);
           dlg.close("ok");
           renderEntryPortal();
-        });
-      },
-    });
-  });
-
-  // Save Partial List button -> saves 1-20 picks to cloud (with optional password if provided)
-  container.querySelector("#save-partial-btn").addEventListener("click", async (e) => {
-    const errBox = container.querySelector("#entry-error-box");
-    const playerName = (container.querySelector("#entry-player-name").value || "").trim();
-    const optPassword = (entryPwInput.value || "").trim();
-    state.draft.playerName = playerName;
-    state.draft.password = optPassword;
-    saveDraftToStorage(s.season);
-
-    if (playerName.length < 2) {
-      errBox.innerHTML = `<div class="error-banner">Please enter your Player / Team Name before saving progress.</div>`;
-      container.querySelector("#entry-player-name").focus();
-      return;
-    }
-    if (optPassword.length > 0 && optPassword.length < 3) {
-      errBox.innerHTML = `<div class="error-banner">Optional password must be at least 3 characters (or leave it blank).</div>`;
-      entryPwInput.focus();
-      return;
-    }
-    if (state.draft.picks.length < 1) {
-      errBox.innerHTML = `<div class="error-banner">Add at least 1 celebrity pick before saving your partial list.</div>`;
-      lookupInput.focus();
-      return;
-    }
-    errBox.innerHTML = "";
-
-    const btn = e.currentTarget;
-    const origText = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = "Saving to cloud…";
-    try {
-      const res = await fetch("/api/entries/draft", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          season: s.season,
-          playerName,
-          password: optPassword || undefined,
-          website: container.querySelector("#entry-website").value,
-          picks: state.draft.picks,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        errBox.innerHTML = `<div class="error-banner">${esc(data.error || "Could not save partial list.")}</div>`;
-        showToast(data.error || "Could not save partial list.", true);
-        btn.disabled = false;
-        btn.textContent = origText;
-        return;
-      }
-      const keepPicks = [...state.draft.picks];
-      const nextDraft = {
-        playerName,
-        picks: keepPicks,
-        loadedFromCloud: true,
-        isComplete: Boolean(data.isComplete),
-        isSecret: Boolean(data.isSecret),
-        password: optPassword,
-      };
-      state.draft = nextDraft;
-      state.draftsBySeason.set(s.season, { ...nextDraft, picks: [...keepPicks] });
-      await loadSeason(s.season);
-      state.draft = { ...nextDraft, picks: [...keepPicks] };
-      state.draftsBySeason.set(s.season, { ...nextDraft, picks: [...keepPicks] });
-      saveDraftToStorage(s.season);
-      renderAll();
-      showSavedDialog({
-        season: s.season,
-        playerName,
-        pickCount: data.pickCount,
-        required,
-        isComplete: false,
-        isSecret: Boolean(data.isSecret),
-      });
-    } catch {
-      btn.disabled = false;
-      btn.textContent = origText;
-      showToast("Network error while saving partial list.", true);
-    }
-  });
-
-  // Final Submit button -> validate all 20 picks & open confirmation dialog
-  container.querySelector("#submit-roster-btn").addEventListener("click", () => {
-    const errBox = container.querySelector("#entry-error-box");
-    const playerName = (container.querySelector("#entry-player-name").value || "").trim();
-    const optPassword = (entryPwInput.value || "").trim();
-    state.draft.playerName = playerName;
-    state.draft.password = optPassword;
-    saveDraftToStorage(s.season);
-
-    if (playerName.length < 2) {
-      errBox.innerHTML = `<div class="error-banner">Please enter your Player / Team Name before submitting.</div>`;
-      container.querySelector("#entry-player-name").focus();
-      return;
-    }
-    if (optPassword.length > 0 && optPassword.length < 3) {
-      errBox.innerHTML = `<div class="error-banner">Optional password must be at least 3 characters (or leave it blank).</div>`;
-      entryPwInput.focus();
-      return;
-    }
-    if (state.draft.picks.length !== required) {
-      errBox.innerHTML = `<div class="error-banner">You have drafted ${state.draft.picks.length} of ${required} celebrities. Use <strong>Save Partial List</strong> above to save now and come back later, or add ${required - state.draft.picks.length} more to complete all ${required} picks.</div>`;
-      lookupInput.focus();
-      return;
-    }
-    errBox.innerHTML = "";
-
-    const willBeSecret = Boolean(optPassword || state.draft.isSecret);
-    const websiteTrap = container.querySelector("#entry-website").value;
-    openDialog({
-      title: `Confirm ${s.season} Roster (${required} Picks)`,
-      bodyHtml: `
-        <p style="margin-top:0">
-          Submitting as <strong>${esc(playerName)}</strong>.
-          ${
-            willBeSecret
-              ? `Your list will be <strong>password-protected &amp; kept secret</strong> from other players until <strong>Jan 4, ${esc(s.season)} 11:59 PM COT</strong>.`
-              : `No password set — your list will be visible on the Rosters tab, and you can still edit it anytime until <strong>Jan 4, ${esc(s.season)} 11:59 PM COT</strong>.`
-          }
-        </p>
-        <ol class="roster-list" style="max-height:42vh;overflow-y:auto">
-          ${state.draft.picks
-            .map(
-              (pk, i) => `
-            <li class="pick-row">
-              <div class="pick-row-left">
-                <span class="pick-num">#${i + 1}</span>
-                <span class="pick-name">${esc(pk.displayName)}</span>
-              </div>
-              <span class="pick-age">${pk.ageAtStart != null ? `Age ${pk.ageAtStart}` : "—"}</span>
-            </li>`
-            )
-            .join("")}
-        </ol>
-      `,
-      footerHtml: `
-        <button type="button" class="btn btn-secondary" data-dialog-close autofocus>Go Back &amp; Edit</button>
-        <button type="button" class="btn btn-primary" id="confirm-seal-btn">${willBeSecret ? "🔒 Save Secret Roster" : "✓ Submit Roster"}</button>
-      `,
-      onOpen(dlg) {
-        const btn = dlg.querySelector("#confirm-seal-btn");
-        btn.addEventListener("click", async () => {
-          btn.disabled = true;
-          btn.textContent = "Submitting…";
-          try {
-            const res = await fetch("/api/entries", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                season: s.season,
-                playerName,
-                password: optPassword || undefined,
-                website: websiteTrap,
-                picks: state.draft.picks,
-              }),
-            });
-            const data = await res.json();
-            if (!res.ok) {
-              dlg.close("error");
-              errBox.innerHTML = `<div class="error-banner">${esc(data.error || "Submission failed.")}</div>`;
-              showToast(data.error || "Submission failed.", true);
-              return;
-            }
-            dlg.close("submitted");
-            const keepPicks = [...state.draft.picks];
-            const nextDraft = {
-              playerName,
-              picks: keepPicks,
-              loadedFromCloud: true,
-              isComplete: true,
-              isSecret: Boolean(data.isSecret),
-              password: optPassword,
-            };
-            state.draft = nextDraft;
-            state.draftsBySeason.set(s.season, { ...nextDraft, picks: [...keepPicks] });
-            await loadSeason(s.season);
-            state.draft = { ...nextDraft, picks: [...keepPicks] };
-            state.draftsBySeason.set(s.season, { ...nextDraft, picks: [...keepPicks] });
-            saveDraftToStorage(s.season);
-            renderAll();
-            showSavedDialog({
-              season: s.season,
-              playerName,
-              pickCount: data.pickCount,
-              required,
-              isComplete: true,
-              isSecret: Boolean(data.isSecret),
-            });
-          } catch {
-            btn.disabled = false;
-            btn.textContent = willBeSecret ? "🔒 Save Secret Roster" : "✓ Submit Roster";
-            showToast("Network error while submitting roster.", true);
-          }
         });
       },
     });
@@ -2260,6 +2272,7 @@ function addPickToDraft(pick) {
   saveDraftToStorage(state.currentYear);
   showToast(`Added ${pick.displayName} (${state.draft.picks.length}/${required})`);
   renderEntryPortal();
+  triggerAutoSave(state.currentYear);
 }
 
 // ==================== Commissioner Admin View ====================
