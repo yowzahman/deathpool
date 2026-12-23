@@ -1874,7 +1874,7 @@ function renderEntryPortal() {
             </div>
             <div id="entry-pw-status" style="margin-top:0.45rem;font-size:0.82rem;line-height:1.4"></div>
             <span id="entry-pw-help" class="form-hint">
-              <strong>Optional:</strong> Only needed if you want to keep your list secret from other players until rosters lock on <strong>Jan 4, ${esc(s.season)}</strong>. Leave blank if you don't mind others seeing your picks (and want to come back later without a password).
+              <strong>Optional:</strong> Only needed if you want to keep your list secret from other players until rosters lock on <strong>Jan 4, ${esc(s.season)}</strong>. Leave blank if you don't mind others seeing your picks (and want to come back later without a password). This password will not be needed during the active season; it is only used to hide entries during pre-season roster population.
             </span>
           </div>
 
