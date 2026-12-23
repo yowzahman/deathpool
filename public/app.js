@@ -1,0 +1,2374 @@
+// Death Pool Multi-Year Frontend — Pure Vanilla ES Module (Zero Build Step)
+
+const state = {
+  seasonsIndex: null,
+  currentYear: 2027,
+  seasonData: null,
+  allSeasonsCache: new Map(),
+  activeTab: "leaderboard",
+  isAdminRoute: false,
+  adminAuthed: false,
+  adminData: null,
+  rosterFilters: {
+    player: "ALL",
+    query: "",
+    status: "ALL",
+    viewMode: "cards", // 'cards' | 'matrix'
+  },
+  sentinelFilter: "ALL",
+  loneWolfShowAll: false,
+  draft: {
+    playerName: "",
+    picks: [], // [{ displayName, canonicalName, wikidataId, birthDate, ageAtStart }]
+  },
+  countdownTimer: null,
+};
+
+const DRAFT_STORAGE_KEY = "deathpool_draft_v1_";
+
+// ==================== Safe Escaping & Utilities ====================
+
+function esc(val) {
+  return String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function showToast(message, isError = false) {
+  const region = document.getElementById("status-region");
+  if (!region) return;
+  const el = document.createElement("div");
+  el.className = `toast${isError ? " is-error" : ""}`;
+  el.textContent = message;
+  region.appendChild(el);
+  setTimeout(() => el.remove(), 4800);
+}
+
+function calculateAgeOnDate(birthDate, targetDate) {
+  if (!birthDate || !targetDate) return null;
+  const b = /^(\d{4})-(\d{2})-(\d{2})/.exec(birthDate);
+  const t = /^(\d{4})-(\d{2})-(\d{2})/.exec(targetDate);
+  if (!b || !t) return null;
+  let age = Number(t[1]) - Number(b[1]);
+  if (Number(t[2]) < Number(b[2]) || (Number(t[2]) === Number(b[2]) && Number(t[3]) < Number(b[3]))) {
+    age -= 1;
+  }
+  return age >= 0 ? age : null;
+}
+
+function getSundayWeekKey(dateStr) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr || "");
+  if (!m) return null;
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  dt.setUTCDate(dt.getUTCDate() - dt.getUTCDay());
+  return dt.toISOString().slice(0, 10);
+}
+
+function isEligibleDeath(dateStr, start, end) {
+  if (!dateStr) return false;
+  const d = dateStr.slice(0, 10);
+  return d >= start && d <= end;
+}
+
+// Client-side scoring engine matching src/scoring.ts 1:1
+function computeStandings(season) {
+  const celebs = season.celebrities || {};
+  const start = season.eligibleStart || `${season.season}-01-05`;
+  const end = season.eligibleEnd || `${season.season}-12-31`;
+
+  const drafted = new Set();
+  for (const p of season.players || []) {
+    for (const pk of p.picks || []) drafted.add(pk.canonicalName);
+  }
+
+  let earliestDeathDate = null;
+  for (const name of drafted) {
+    const c = celebs[name];
+    if (c && c.deceased && isEligibleDeath(c.deathDate, start, end)) {
+      const d = c.deathDate.slice(0, 10);
+      if (!earliestDeathDate || d < earliestDeathDate) earliestDeathDate = d;
+    }
+  }
+
+  const rows = (season.players || []).map((player) => {
+    let deaths = 0;
+    let basePoints = 0;
+    const bonuses = [];
+    const weekMap = new Map();
+    let firstDeathDate = null;
+    let gotFirstBlood = false;
+
+    const scoredPicks = (player.picks || []).map((pick) => {
+      const c = celebs[pick.canonicalName];
+      const deceased = Boolean(c?.deceased && (!c.deathDate || isEligibleDeath(c.deathDate, start, end)));
+      const birthDate = c?.birthDate ?? pick.birthDate ?? null;
+      const age = c?.age ?? pick.ageAtStart ?? (birthDate ? calculateAgeOnDate(birthDate, start) : null);
+
+      if (!deceased) {
+        return { ...pick, age, deceased: false, deathDate: null, ageAtDeath: null, basePoints: 0, bonuses: [], totalPoints: 0 };
+      }
+
+      const deathDate = c?.deathDate ? c.deathDate.slice(0, 10) : null;
+      const ageAtDeath = c?.ageAtDeath ?? (birthDate && deathDate ? calculateAgeOnDate(birthDate, deathDate) : age) ?? 100;
+      const pts = Math.max(0, 100 - ageAtDeath);
+      const pickBonuses = [];
+
+      const bdayMatch = Boolean(c?.birthdayBonus) || Boolean(birthDate && deathDate && birthDate.slice(5, 10) === deathDate.slice(5, 10));
+      if (bdayMatch) pickBonuses.push({ type: "birthday_death", label: "Birthday Death", points: 50, celebrity: pick.canonicalName });
+      if (c?.crimeBonus) pickBonuses.push({ type: "crime_involved", label: "Crime Involved", points: 10, celebrity: pick.canonicalName });
+      if (c?.suicideBonus) pickBonuses.push({ type: "suicide", label: "Suicide", points: 20, celebrity: pick.canonicalName });
+
+      deaths += 1;
+      basePoints += pts;
+      bonuses.push(...pickBonuses);
+
+      if (deathDate) {
+        if (!firstDeathDate || deathDate < firstDeathDate) firstDeathDate = deathDate;
+        if (earliestDeathDate && deathDate === earliestDeathDate && !gotFirstBlood) {
+          gotFirstBlood = true;
+          bonuses.push({ type: "first_blood", label: "First Blood", points: 10, celebrity: pick.canonicalName });
+        }
+        const wk = getSundayWeekKey(deathDate);
+        if (wk) {
+          if (!weekMap.has(wk)) weekMap.set(wk, []);
+          weekMap.get(wk).push(pick.canonicalName);
+        }
+      }
+
+      const pbSum = pickBonuses.reduce((s, b) => s + b.points, 0);
+      return { ...pick, age, deceased: true, deathDate, ageAtDeath, basePoints: pts, bonuses: pickBonuses, totalPoints: pts + pbSum };
+    });
+
+    for (const [, names] of weekMap) {
+      if (names.length >= 2) {
+        const pairs = Math.floor(names.length / 2);
+        for (let i = 0; i < pairs; i++) {
+          bonuses.push({ type: "two_fer", label: "Two-Fer", points: 30, celebrity: names.slice(i * 2, i * 2 + 2).join(" & ") });
+        }
+      }
+    }
+
+    return { rank: 0, name: player.name, sealed: Boolean(player.sealed), submittedAt: player.submittedAt, deaths, basePoints, bonusPoints: 0, score: 0, bonuses, scoredPicks, _firstDeathDate: firstDeathDate };
+  });
+
+  if (rows.length > 1 && rows.every((r) => r.deaths >= 1)) {
+    let latest = null;
+    for (const r of rows) {
+      if (r._firstDeathDate && (!latest || r._firstDeathDate > latest)) latest = r._firstDeathDate;
+    }
+    if (latest) {
+      for (const r of rows) {
+        if (r._firstDeathDate === latest) r.bonuses.push({ type: "last_blood", label: "Last Blood", points: 20 });
+      }
+    }
+  }
+
+  if (season.seasonFinalized && rows.length > 0) {
+    const maxDeaths = Math.max(...rows.map((r) => r.deaths));
+    if (maxDeaths > 0) {
+      for (const r of rows) {
+        if (r.deaths === maxDeaths) r.bonuses.push({ type: "quantity_not_quality", label: "Quantity, not Quality", points: 30 });
+      }
+    }
+  }
+
+  for (const r of rows) {
+    delete r._firstDeathDate;
+    r.bonusPoints = r.bonuses.reduce((s, b) => s + b.points, 0);
+    r.score = r.basePoints + r.bonusPoints;
+  }
+
+  rows.sort((a, b) => b.score - a.score || b.deaths - a.deaths || a.name.localeCompare(b.name));
+  rows.forEach((r, i) => (r.rank = i + 1));
+  return rows;
+}
+
+function computeAnalytics(season) {
+  const celebs = season.celebrities || {};
+  const players = (season.players || []).filter((p) => !p.sealed && (p.picks || []).length > 0);
+  const counts = new Map(); // canonicalName -> { name, age, picks, hunters: [] }
+
+  for (const p of players) {
+    const uniquePerPlayer = new Set();
+    for (const pk of p.picks || []) {
+      const key = pk.canonicalName || pk.displayName;
+      if (uniquePerPlayer.has(key)) continue;
+      uniquePerPlayer.add(key);
+      const c = celebs[key];
+      const age = c?.age ?? pk.ageAtStart ?? (c?.birthDate ? calculateAgeOnDate(c.birthDate, season.eligibleStart || `${season.season}-01-05`) : null);
+      if (!counts.has(key)) {
+        counts.set(key, { name: key, age, picks: 0, hunters: [], deceased: Boolean(c?.deceased) });
+      }
+      const entry = counts.get(key);
+      entry.picks += 1;
+      entry.hunters.push(p.name);
+    }
+  }
+
+  const allTargets = Array.from(counts.values());
+  const mostWanted = [...allTargets]
+    .filter((t) => t.picks >= 2)
+    .sort((a, b) => b.picks - a.picks || (b.age ?? 0) - (a.age ?? 0) || a.name.localeCompare(b.name))
+    .slice(0, 10);
+
+  // Pairwise Shared Braincells
+  const pairs = [];
+  for (let i = 0; i < players.length; i++) {
+    const setA = new Set(players[i].picks.map((x) => x.canonicalName));
+    for (let j = i + 1; j < players.length; j++) {
+      let overlap = 0;
+      for (const pk of players[j].picks) {
+        if (setA.has(pk.canonicalName)) overlap += 1;
+      }
+      if (overlap > 0) {
+        pairs.push({ pair: `${players[i].name} & ${players[j].name}`, matches: overlap });
+      }
+    }
+  }
+  pairs.sort((a, b) => b.matches - a.matches || a.pair.localeCompare(b.pair));
+
+  const loneWolves = allTargets
+    .filter((t) => t.picks === 1)
+    .sort((a, b) => (b.age ?? 0) - (a.age ?? 0) || a.name.localeCompare(b.name));
+
+  const centuryClub = allTargets
+    .filter((t) => typeof t.age === "number" && t.age >= 90)
+    .sort((a, b) => b.age - a.age || b.picks - a.picks || a.name.localeCompare(b.name));
+
+  const youthGoneWild = allTargets
+    .filter((t) => typeof t.age === "number" && t.age < 50)
+    .sort((a, b) => a.age - b.age || b.picks - a.picks || a.name.localeCompare(b.name));
+
+  const buckets = [
+    { range: "0-29", count: 0 },
+    { range: "30-49", count: 0 },
+    { range: "50-69", count: 0 },
+    { range: "70-89", count: 0 },
+    { range: "90+", count: 0 },
+  ];
+  let ageSum = 0;
+  let ageCount = 0;
+  for (const t of allTargets) {
+    if (typeof t.age !== "number") continue;
+    ageSum += t.age;
+    ageCount += 1;
+    if (t.age < 30) buckets[0].count += 1;
+    else if (t.age < 50) buckets[1].count += 1;
+    else if (t.age < 70) buckets[2].count += 1;
+    else if (t.age < 90) buckets[3].count += 1;
+    else buckets[4].count += 1;
+  }
+
+  return {
+    totalUnique: allTargets.length,
+    mostWanted,
+    sharedBraincells: pairs.slice(0, 10),
+    loneWolves,
+    centuryClub: centuryClub.slice(0, 12),
+    youthGoneWild: youthGoneWild.slice(0, 12),
+    ageBuckets: buckets,
+    averageAge: ageCount > 0 ? (ageSum / ageCount).toFixed(1) : "—",
+  };
+}
+
+// ==================== Native Dialog Helper ====================
+
+function openDialog({ title, bodyHtml, footerHtml = "", onOpen = null }) {
+  const dlg = document.getElementById("app-dialog");
+  document.getElementById("dialog-title").textContent = title;
+  document.getElementById("dialog-body").innerHTML = bodyHtml;
+  document.getElementById("dialog-footer").innerHTML =
+    footerHtml || `<button type="button" class="btn btn-secondary" data-dialog-close>Close</button>`;
+
+  dlg.querySelectorAll("[data-dialog-close]").forEach((btn) => {
+    btn.addEventListener("click", () => dlg.close("cancel"));
+  });
+  if (typeof onOpen === "function") onOpen(dlg);
+  dlg.showModal();
+}
+
+function setupDialogLightDismissFallback() {
+  const dlg = document.getElementById("app-dialog");
+  document.getElementById("dialog-close-btn").addEventListener("click", () => dlg.close("cancel"));
+  dlg.addEventListener("close", () => {
+    dlg.returnValue = "";
+  });
+  if (!("closedBy" in HTMLDialogElement.prototype)) {
+    const outside = (e) => {
+      const r = dlg.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOut = false;
+    dlg.addEventListener("pointerdown", (e) => {
+      pressedOut = outside(e);
+    });
+    dlg.addEventListener("pointerup", (e) => {
+      if (pressedOut && outside(e)) dlg.close("cancel");
+    });
+  }
+}
+
+// ==================== Data Loading ====================
+
+async function fetchJsonWithFallback(apiPath, staticPath) {
+  try {
+    const res = await fetch(apiPath, { credentials: "same-origin" });
+    if (res.ok) return await res.json();
+  } catch {
+    // fallback below
+  }
+  if (staticPath) {
+    const res = await fetch(staticPath);
+    if (res.ok) return await res.json();
+  }
+  throw new Error(`Failed to load ${apiPath}`);
+}
+
+async function loadSeasonsIndex() {
+  state.seasonsIndex = await fetchJsonWithFallback("/api/seasons", "/data/seasons.json");
+  return state.seasonsIndex;
+}
+
+async function loadSeason(year) {
+  const data = await fetchJsonWithFallback(`/api/season/${year}`, `/data/${year}.json`);
+  state.currentYear = year;
+  state.seasonData = data;
+  state.allSeasonsCache.set(year, data);
+  loadDraftFromStorage(year);
+  return data;
+}
+
+async function ensureAllSeasonsLoaded() {
+  if (!state.seasonsIndex) await loadSeasonsIndex();
+  await Promise.all(
+    state.seasonsIndex.seasons.map(async (s) => {
+      if (!state.allSeasonsCache.has(s.year)) {
+        try {
+          const d = await fetchJsonWithFallback(`/api/season/${s.year}`, s.file);
+          state.allSeasonsCache.set(s.year, d);
+        } catch {
+          // ignore individual failure
+        }
+      }
+    })
+  );
+}
+
+// ==================== Header, Marquee & Navigation ====================
+
+function syncUrl() {
+  const url = new URL(window.location.href);
+  if (state.isAdminRoute) {
+    url.pathname = "/admin";
+    url.search = "";
+  } else {
+    url.pathname = "/";
+    url.searchParams.set("season", String(state.currentYear));
+    url.searchParams.set("tab", state.activeTab);
+  }
+  history.replaceState(null, "", url.toString());
+}
+
+function renderSeasonHeader() {
+  const s = state.seasonData;
+  document.getElementById("season-title").textContent = s?.title || `DEATH POOL ${state.currentYear}`;
+  document.getElementById("season-subtitle").textContent = s?.subtitle || "THE CLOCK IS TICKING";
+  document.title = `${s?.title || `DEATH POOL ${state.currentYear}`} — Multi-Year Reaper Tracker`;
+
+  // Render History / Season Switcher pills
+  const pillsWrap = document.getElementById("season-pills");
+  pillsWrap.innerHTML = "";
+  for (const item of state.seasonsIndex?.seasons || []) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `season-pill${!state.isAdminRoute && item.year === state.currentYear ? " is-active" : ""}`;
+    const tag = item.status === "archived" ? "Archive" : item.entriesLocked ? "Live" : "Open";
+    btn.innerHTML = `${esc(item.year)}<span class="pill-tag">${esc(tag)}</span>`;
+    btn.addEventListener("click", async () => {
+      state.isAdminRoute = false;
+      await loadSeason(item.year);
+      if (state.seasonData.status === "open" && !state.seasonData.entriesLocked) {
+        state.activeTab = "entry";
+      } else if (state.activeTab === "entry") {
+        state.activeTab = "leaderboard";
+      }
+      renderAll();
+      syncUrl();
+    });
+    pillsWrap.appendChild(btn);
+  }
+
+  // Archive banner
+  const banner = document.getElementById("archive-banner");
+  const isArchived = !state.isAdminRoute && s?.status === "archived";
+  banner.hidden = !isArchived;
+  if (isArchived) {
+    const snap = s.snapshotDate ? ` · Snapshot ${s.snapshotDate}` : "";
+    document.getElementById("archive-banner-text").textContent =
+      `Viewing permanently archived ${s.season} Death Pool records${snap}.`;
+  }
+
+  // Show/hide 2027 Entry Portal tab based on season lock state
+  const entryTab = document.getElementById("tab-entry");
+  const canSubmit = Boolean(s && !s.entriesLocked && s.status === "open");
+  entryTab.hidden = !canSubmit;
+  if (canSubmit) {
+    entryTab.querySelector("span:last-child").textContent = `${s.season} Entry Portal`;
+  }
+
+  // Admin nav button active highlight
+  document.getElementById("admin-nav-btn").classList.toggle("is-active", state.isAdminRoute);
+}
+
+function renderMarquee() {
+  const track = document.getElementById("marquee-track");
+  const s = state.seasonData;
+  const items = [];
+
+  for (const ev of (s?.sentinel || []).slice(0, 8)) {
+    const prefix = ev.type === "death" ? "💀" : "⚡";
+    items.push(`${prefix} ${ev.displayTime || ""}: ${ev.message}`);
+  }
+
+  if (items.length === 0) {
+    if (s && !s.entriesLocked && s.status === "open") {
+      const count = (s.players || []).length;
+      items.push(`✍️ ${s.season} ENTRY PORTAL OPEN — Submit your 20 souls by Jan 4, ${s.season} 11:59 PM COT`);
+      items.push(`🔒 ${count} player roster${count === 1 ? "" : "s"} sealed so far — All picks hidden until deadline`);
+      items.push(`📜 Toggle "2026 Archive" in the top bar anytime to inspect last season's standings & analytics`);
+      items.push(`🤖 Automated Reaper Sentinel standing by via Cloudflare Cron + Wikidata + Workers AI`);
+    } else {
+      items.push(`💀 DEATH POOL ${state.currentYear} — The Reaper Sentinel is watching`);
+      items.push(`⚖️ Scoring: 100 - Age at Death + 7 Bonus Categories`);
+    }
+  }
+
+  // Duplicate sequence so CSS -50% transform loops seamlessly
+  const singlePass = items
+    .map((txt) => `<span class="marquee-item">${esc(txt)}</span><span class="marquee-sep" aria-hidden="true">◆</span>`)
+    .join("");
+  track.innerHTML = singlePass + singlePass;
+}
+
+function selectTab(tabName) {
+  state.isAdminRoute = false;
+  state.activeTab = tabName;
+
+  document.getElementById("panel-admin").hidden = true;
+  document.getElementById("admin-nav-btn").classList.remove("is-active");
+
+  const tabs = Array.from(document.querySelectorAll('#main-tablist [role="tab"]'));
+  for (const tab of tabs) {
+    const isSel = tab.dataset.tab === tabName;
+    tab.setAttribute("aria-selected", String(isSel));
+    const panel = document.getElementById(`panel-${tab.dataset.tab}`);
+    if (panel) panel.hidden = !isSel;
+  }
+
+  renderCurrentView();
+  syncUrl();
+}
+
+function openAdminView() {
+  state.isAdminRoute = true;
+  for (const tab of document.querySelectorAll('#main-tablist [role="tab"]')) {
+    tab.setAttribute("aria-selected", "false");
+    const panel = document.getElementById(`panel-${tab.dataset.tab}`);
+    if (panel) panel.hidden = true;
+  }
+  document.getElementById("panel-admin").hidden = false;
+  renderSeasonHeader();
+  renderAdminView();
+  syncUrl();
+}
+
+// ==================== Leaderboard View ====================
+
+function renderLeaderboard() {
+  const container = document.getElementById("view-leaderboard");
+  const s = state.seasonData;
+  if (!s) return;
+
+  if (s.picksSealed) {
+    const players = s.players || [];
+    container.innerHTML = `
+      <div class="section-header">
+        <div>
+          <h2 class="section-title">${esc(s.season)} Pre-Season Vault</h2>
+          <p class="section-subtitle">Entries are currently open and picks are sealed until <strong>Jan 4, ${esc(s.season)} 11:59 PM COT</strong> so nobody can peek or copy.</p>
+        </div>
+        <button type="button" class="btn btn-primary" id="lb-go-entry">✍️ Submit Your ${esc(s.season)} Picks</button>
+      </div>
+
+      <div class="card card-crimson" style="margin-bottom:1.25rem">
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:1rem">
+          <div>
+            <div style="font-family:var(--font-mono);font-size:0.78rem;color:#fca5a5;letter-spacing:0.1em">SUBMISSION STATUS</div>
+            <div style="font-family:var(--font-display);font-size:1.5rem;margin-top:0.2rem">${players.length} Roster${players.length === 1 ? "" : "s"} Sealed</div>
+          </div>
+          <div style="display:flex;gap:0.65rem;flex-wrap:wrap">
+            <button type="button" class="btn btn-amber" id="lb-view-2026">📜 View 2026 Archive</button>
+          </div>
+        </div>
+      </div>
+
+      ${
+        players.length === 0
+          ? `<div class="empty-state">No ${esc(s.season)} entries sealed yet — be the first to draft 20 souls in the Entry Portal!</div>`
+          : `<div class="table-wrapper" tabindex="0" role="region" aria-labelledby="sealed-table-caption">
+              <table class="data-table">
+                <caption id="sealed-table-caption">Sealed ${esc(s.season)} Contestants</caption>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Player</th>
+                    <th>Souls Drafted</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${players
+                    .map(
+                      (p, i) => `
+                    <tr>
+                      <td><span class="rank-badge">${i + 1}</span></td>
+                      <td><strong>${esc(p.name)}</strong></td>
+                      <td class="num-cell">${esc(p.pickCount || 20)} / ${esc(s.picksPerPlayer || 20)}</td>
+                      <td><span class="bonus-chip">🔒 Picks Sealed</span></td>
+                    </tr>`
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            </div>`
+      }
+    `;
+
+    container.querySelector("#lb-go-entry")?.addEventListener("click", () => selectTab("entry"));
+    container.querySelector("#lb-view-2026")?.addEventListener("click", async () => {
+      await loadSeason(2026);
+      state.activeTab = "leaderboard";
+      renderAll();
+      syncUrl();
+    });
+    return;
+  }
+
+  const standings = computeStandings(s);
+  if (standings.length === 0) {
+    container.innerHTML = `<div class="empty-state">No players found for the ${esc(s.season)} season yet.</div>`;
+    return;
+  }
+
+  const top3 = standings.slice(0, 3);
+  const rankLabels = ["🥇 1st Place", "🥈 2nd Place", "🥉 3rd Place"];
+
+  container.innerHTML = `
+    <div class="section-header">
+      <div>
+        <h2 class="section-title">${esc(s.season)} Live Standings</h2>
+        <p class="section-subtitle">Click any player to inspect their full scored breakdown and bonuses.</p>
+      </div>
+      <div style="font-family:var(--font-mono);font-size:0.8rem;color:var(--text-muted)">
+        ${standings.length} Players · ${standings.reduce((acc, r) => acc + r.deaths, 0)} Total Death Hits
+      </div>
+    </div>
+
+    <div class="podium-grid">
+      ${top3
+        .map(
+          (row, idx) => `
+        <button type="button" class="podium-card podium-${idx + 1}" data-inspect-player="${esc(row.name)}">
+          <div class="podium-top">
+            <span class="podium-rank">${rankLabels[idx]}</span>
+            <span class="podium-deaths">💀 ${row.deaths} Death${row.deaths === 1 ? "" : "s"}</span>
+          </div>
+          <div class="podium-name">${esc(row.name)}</div>
+          <div class="podium-score-row">
+            <span class="podium-score">${row.score}</span>
+            <span class="podium-pts-label">PTS</span>
+          </div>
+          ${
+            row.bonuses.length > 0
+              ? `<div class="bonus-chip-row">${row.bonuses.map((b) => `<span class="bonus-chip">+${b.points} ${esc(b.label)}</span>`).join("")}</div>`
+              : `<div class="stat-row-sub">Base points only (${row.basePoints})</div>`
+          }
+        </button>`
+        )
+        .join("")}
+    </div>
+
+    <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="standings-caption">
+      <table class="data-table">
+        <caption id="standings-caption">Full ${esc(s.season)} Standings Table</caption>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Player</th>
+            <th style="text-align:right">Deaths</th>
+            <th style="text-align:right">Base Pts</th>
+            <th style="text-align:right">Bonuses</th>
+            <th style="text-align:right">Score</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${standings
+            .map(
+              (row) => `
+            <tr class="clickable-row" data-inspect-player="${esc(row.name)}">
+              <td><span class="rank-badge ${row.rank <= 3 ? `rank-${row.rank}` : ""}">${row.rank}</span></td>
+              <td>
+                <strong>${esc(row.name)}</strong>
+                ${
+                  row.bonuses.length > 0
+                    ? `<div class="bonus-chip-row" style="margin-top:0.25rem">${row.bonuses.map((b) => `<span class="bonus-chip">+${b.points} ${esc(b.label)}</span>`).join("")}</div>`
+                    : ""
+                }
+              </td>
+              <td class="num-cell">${row.deaths > 0 ? `💀 ${row.deaths}` : "0"}</td>
+              <td class="num-cell">${row.basePoints}</td>
+              <td class="num-cell">${row.bonusPoints > 0 ? `+${row.bonusPoints}` : "—"}</td>
+              <td class="score-cell">${row.score}</td>
+            </tr>`
+            )
+            .join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+
+  container.querySelectorAll("[data-inspect-player]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const target = standings.find((r) => r.name === el.dataset.inspectPlayer);
+      if (target) openPlayerBreakdownModal(target);
+    });
+  });
+}
+
+function openPlayerBreakdownModal(row) {
+  const deadPicks = row.scoredPicks.filter((p) => p.deceased);
+  const alivePicks = row.scoredPicks.filter((p) => !p.deceased);
+
+  const bodyHtml = `
+    <div style="display:flex;flex-wrap:wrap;gap:1rem;margin-bottom:1.1rem;padding:0.9rem;background:rgba(15,23,42,0.85);border-radius:10px;border:1px solid var(--border-subtle)">
+      <div><div class="stat-row-sub">RANK</div><strong style="font-size:1.2rem;font-family:var(--font-mono)">#${row.rank}</strong></div>
+      <div><div class="stat-row-sub">DEATHS</div><strong style="font-size:1.2rem;font-family:var(--font-mono);color:#fca5a5">💀 ${row.deaths}</strong></div>
+      <div><div class="stat-row-sub">BASE PTS</div><strong style="font-size:1.2rem;font-family:var(--font-mono)">${row.basePoints}</strong></div>
+      <div><div class="stat-row-sub">BONUSES</div><strong style="font-size:1.2rem;font-family:var(--font-mono);color:#c084fc">+${row.bonusPoints}</strong></div>
+      <div style="margin-inline-start:auto"><div class="stat-row-sub">TOTAL</div><strong style="font-size:1.45rem;font-family:var(--font-mono);color:var(--amber-bright)">${row.score}</strong></div>
+    </div>
+
+    ${
+      row.bonuses.length > 0
+        ? `<h2 style="font-family:var(--font-display);font-size:0.95rem;color:var(--amber-bright);margin:0 0 0.5rem">Bonuses Earned</h2>
+           <div class="bonus-chip-row" style="margin-bottom:1rem">
+             ${row.bonuses.map((b) => `<span class="bonus-chip">+${b.points} ${esc(b.label)}${b.celebrity ? ` (${esc(b.celebrity)})` : ""}</span>`).join("")}
+           </div>`
+        : ""
+    }
+
+    <h2 style="font-family:var(--font-display);font-size:0.95rem;color:#fca5a5;margin:0 0 0.5rem">Deceased Picks (${deadPicks.length})</h2>
+    ${
+      deadPicks.length === 0
+        ? `<p class="stat-row-sub" style="margin-bottom:1rem">None yet.</p>`
+        : `<ul class="roster-list" style="margin-bottom:1rem">
+            ${deadPicks
+              .map(
+                (p) => `
+              <li class="pick-row is-deceased">
+                <div class="pick-row-left">
+                  <span aria-hidden="true">💀</span>
+                  <span class="pick-name">${esc(p.displayName)}</span>
+                  <span class="pick-age">Age ${esc(p.ageAtDeath)} · ${esc(p.deathDate || "")}</span>
+                </div>
+                <span class="pick-pts-badge">+${p.totalPoints} pts</span>
+              </li>`
+              )
+              .join("")}
+          </ul>`
+    }
+
+    <h2 style="font-family:var(--font-display);font-size:0.95rem;color:var(--text-secondary);margin:0 0 0.5rem">Still Living (${alivePicks.length})</h2>
+    <ul class="roster-list">
+      ${alivePicks
+        .map(
+          (p) => `
+        <li class="pick-row">
+          <div class="pick-row-left">
+            <span class="pick-num">#${p.pickNumber}</span>
+            <span class="pick-name">${esc(p.displayName)}</span>
+          </div>
+          <span class="pick-age">${p.age != null ? `Age ${p.age}` : "—"}</span>
+        </li>`
+        )
+        .join("")}
+    </ul>
+  `;
+
+  openDialog({ title: `${row.name} — ${state.currentYear} Breakdown`, bodyHtml });
+}
+
+// ==================== Rosters View ====================
+
+function renderRosters() {
+  const container = document.getElementById("view-rosters");
+  const s = state.seasonData;
+  if (!s) return;
+
+  if (s.picksSealed) {
+    const players = s.players || [];
+    container.innerHTML = `
+      <div class="section-header">
+        <div>
+          <h2 class="section-title">${esc(s.season)} Rosters — Sealed</h2>
+          <p class="section-subtitle">All submitted rosters stay hidden until Jan 4, ${esc(s.season)} 11:59 PM COT.</p>
+        </div>
+        <button type="button" class="btn btn-primary" id="ros-go-entry">✍️ Submit Your Picks</button>
+      </div>
+      ${
+        players.length === 0
+          ? `<div class="empty-state">No rosters sealed yet for ${esc(s.season)}.</div>`
+          : `<div class="rosters-grid">
+              ${players
+                .map(
+                  (p) => `
+                <article class="roster-card">
+                  <div class="roster-card-head">
+                    <h3 class="roster-player-name">${esc(p.name)}</h3>
+                    <span class="bonus-chip">🔒 Sealed</span>
+                  </div>
+                  <div class="sealed-vault">
+                    <div class="sealed-vault-icon" aria-hidden="true">🕯️</div>
+                    <div><strong>${esc(p.pickCount || 20)} Souls Sealed in the Crypt</strong></div>
+                    <div class="stat-row-sub">Reveals automatically after lock</div>
+                  </div>
+                </article>`
+                )
+                .join("")}
+            </div>`
+      }
+    `;
+    container.querySelector("#ros-go-entry")?.addEventListener("click", () => selectTab("entry"));
+    return;
+  }
+
+  const standings = computeStandings(s);
+  const f = state.rosterFilters;
+  const playerNames = standings.map((r) => r.name).sort((a, b) => a.localeCompare(b));
+
+  const filteredStandings = standings
+    .filter((r) => f.player === "ALL" || r.name === f.player)
+    .map((r) => {
+      const q = f.query.trim().toLowerCase();
+      const picks = r.scoredPicks.filter((pk) => {
+        if (f.status === "DECEASED" && !pk.deceased) return false;
+        if (f.status === "ALIVE" && pk.deceased) return false;
+        if (q && !pk.displayName.toLowerCase().includes(q) && !pk.canonicalName.toLowerCase().includes(q)) {
+          return false;
+        }
+        return true;
+      });
+      return { ...r, filteredPicks: picks };
+    })
+    .filter((r) => r.filteredPicks.length > 0 || (f.query === "" && f.status === "ALL"));
+
+  let bodyMarkup = "";
+  if (f.viewMode === "matrix" && f.player === "ALL" && !f.query && f.status === "ALL") {
+    const sortedAlpha = [...standings].sort((a, b) => a.name.localeCompare(b.name));
+    const maxRows = Math.max(20, ...sortedAlpha.map((r) => r.scoredPicks.length));
+    bodyMarkup = `
+      <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="matrix-caption">
+        <table class="data-table matrix-table">
+          <caption id="matrix-caption">Master Roster Sheet (${esc(s.season)})</caption>
+          <thead>
+            <tr>
+              <th>#</th>
+              ${sortedAlpha.map((p) => `<th>${esc(p.name)}</th>`).join("")}
+            </tr>
+          </thead>
+          <tbody>
+            ${Array.from({ length: maxRows }, (_, idx) => {
+              return `<tr>
+                <th>${idx + 1}</th>
+                ${sortedAlpha
+                  .map((p) => {
+                    const pk = p.scoredPicks[idx];
+                    if (!pk) return `<td>—</td>`;
+                    return pk.deceased
+                      ? `<td class="cell-deceased">💀 ${esc(pk.displayName)} <span class="pick-pts-badge">+${pk.totalPoints}</span></td>`
+                      : `<td>${esc(pk.displayName)}</td>`;
+                  })
+                  .join("")}
+              </tr>`;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+  } else {
+    bodyMarkup =
+      filteredStandings.length === 0
+        ? `<div class="empty-state">No picks match your current filter.</div>`
+        : `<div class="rosters-grid">
+            ${filteredStandings
+              .map(
+                (r) => `
+              <article class="roster-card">
+                <div class="roster-card-head">
+                  <h3 class="roster-player-name">${esc(r.name)}</h3>
+                  <span class="roster-player-stats">💀 ${r.deaths} · <strong style="color:var(--amber-bright)">${r.score} pts</strong></span>
+                </div>
+                <ol class="roster-list">
+                  ${r.filteredPicks
+                    .map(
+                      (pk) => `
+                    <li class="pick-row${pk.deceased ? " is-deceased" : ""}">
+                      <div class="pick-row-left">
+                        <span class="pick-num">${pk.deceased ? "💀" : `#${pk.pickNumber}`}</span>
+                        <span class="pick-name" title="${esc(pk.displayName)}">${esc(pk.displayName)}</span>
+                      </div>
+                      ${
+                        pk.deceased
+                          ? `<span class="pick-pts-badge" title="Age ${esc(pk.ageAtDeath)} · ${esc(pk.deathDate || "")}">+${pk.totalPoints}</span>`
+                          : `<span class="pick-age">${pk.age != null ? pk.age : "—"}</span>`
+                      }
+                    </li>`
+                    )
+                    .join("")}
+                </ol>
+              </article>`
+              )
+              .join("")}
+          </div>`;
+  }
+
+  container.innerHTML = `
+    <div class="section-header">
+      <div>
+        <h2 class="section-title">Master Rosters (${esc(s.season)})</h2>
+        <p class="section-subtitle">20 picks per player. Deceased targets are struck through with skull marker and points earned.</p>
+      </div>
+      <div class="segmented-radios" role="group" aria-label="Roster layout mode">
+        <label><input type="radio" name="rosterViewMode" value="cards" class="visually-hidden" ${f.viewMode === "cards" ? "checked" : ""}><span>Player Cards</span></label>
+        <label><input type="radio" name="rosterViewMode" value="matrix" class="visually-hidden" ${f.viewMode === "matrix" ? "checked" : ""}><span>Master Sheet</span></label>
+      </div>
+    </div>
+
+    <search>
+      <div class="roster-controls">
+        <div class="control-group">
+          <label for="filter-player">Filter by Player</label>
+          <select id="filter-player" class="dp-select">
+            <option value="ALL" ${f.player === "ALL" ? "selected" : ""}>All Players (${playerNames.length})</option>
+            ${playerNames.map((n) => `<option value="${esc(n)}" ${f.player === n ? "selected" : ""}>${esc(n)}</option>`).join("")}
+          </select>
+        </div>
+
+        <div class="control-group" style="flex:1.5">
+          <label for="filter-celebrity">Search Celebrity</label>
+          <input id="filter-celebrity" type="search" class="dp-input" placeholder="e.g. Clint Eastwood, Joe Biden…" value="${esc(f.query)}" autocomplete="off" spellcheck="false" />
+        </div>
+
+        <div class="control-group" style="flex:0 1 auto">
+          <label>Status</label>
+          <div class="segmented-radios">
+            <label><input type="radio" name="rosterStatus" value="ALL" class="visually-hidden" ${f.status === "ALL" ? "checked" : ""}><span>All</span></label>
+            <label><input type="radio" name="rosterStatus" value="DECEASED" class="visually-hidden" ${f.status === "DECEASED" ? "checked" : ""}><span>💀 Deceased</span></label>
+            <label><input type="radio" name="rosterStatus" value="ALIVE" class="visually-hidden" ${f.status === "ALIVE" ? "checked" : ""}><span>Living</span></label>
+          </div>
+        </div>
+      </div>
+    </search>
+
+    ${bodyMarkup}
+  `;
+
+  container.querySelector("#filter-player").addEventListener("change", (e) => {
+    state.rosterFilters.player = e.target.value;
+    renderRosters();
+  });
+  const searchEl = container.querySelector("#filter-celebrity");
+  searchEl.addEventListener("input", (e) => {
+    state.rosterFilters.query = e.target.value;
+    const pos = e.target.selectionStart;
+    renderRosters();
+    const next = document.getElementById("filter-celebrity");
+    if (next) {
+      next.focus();
+      next.setSelectionRange(pos, pos);
+    }
+  });
+  container.querySelectorAll('input[name="rosterStatus"]').forEach((r) => {
+    r.addEventListener("change", (e) => {
+      state.rosterFilters.status = e.target.value;
+      renderRosters();
+    });
+  });
+  container.querySelectorAll('input[name="rosterViewMode"]').forEach((r) => {
+    r.addEventListener("change", (e) => {
+      state.rosterFilters.viewMode = e.target.value;
+      renderRosters();
+    });
+  });
+}
+
+// ==================== Sentinel View ====================
+
+function renderSentinel() {
+  const container = document.getElementById("view-sentinel");
+  const s = state.seasonData;
+  if (!s) return;
+
+  const allEvents = s.sentinel || [];
+  const filtered = allEvents.filter((ev) => {
+    if (state.sentinelFilter === "DEATH") return ev.type === "death";
+    if (state.sentinelFilter === "ALERT") return ev.type === "alert";
+    return true;
+  });
+
+  const lastRun = (s.sentinelRuns || [])[0];
+  const runStatusText =
+    s.status === "archived"
+      ? `Archived ${s.season} Sentinel Intelligence Log`
+      : lastRun
+        ? `Last Automated Cloud Scan: ${new Date(lastRun.started_at).toLocaleString()} — ${lastRun.summary}`
+        : `Automated Cloud Sentinel runs every 6 hours via Cloudflare Cron + Wikidata + Google News RSS + Workers AI`;
+
+  container.innerHTML = `
+    <div class="section-header">
+      <div>
+        <h2 class="section-title">Reaper Sentinel</h2>
+        <p class="section-subtitle">Automated Health &amp; Death Intelligence (${esc(s.season)})</p>
+      </div>
+      <div class="segmented-radios" role="group" aria-label="Filter Sentinel events">
+        <label><input type="radio" name="sentFilter" value="ALL" class="visually-hidden" ${state.sentinelFilter === "ALL" ? "checked" : ""}><span>All (${allEvents.length})</span></label>
+        <label><input type="radio" name="sentFilter" value="DEATH" class="visually-hidden" ${state.sentinelFilter === "DEATH" ? "checked" : ""}><span>💀 Deaths (${allEvents.filter((e) => e.type === "death").length})</span></label>
+        <label><input type="radio" name="sentFilter" value="ALERT" class="visually-hidden" ${state.sentinelFilter === "ALERT" ? "checked" : ""}><span>⚡ Alerts (${allEvents.filter((e) => e.type === "alert").length})</span></label>
+      </div>
+    </div>
+
+    <div class="sentinel-status-bar">
+      <span><span class="pulse-dot" style="display:inline-block;margin-right:0.5rem" aria-hidden="true"></span>${esc(runStatusText)}</span>
+    </div>
+
+    ${
+      filtered.length === 0
+        ? `<div class="empty-state">All quiet on the Reaper Sentinel front for ${esc(s.season)}. Once 2027 rosters are submitted, automated 6-hour scans monitor Wikidata &amp; breaking health news continuously.</div>`
+        : `<div class="timeline">
+            ${filtered
+              .map(
+                (ev) => `
+              <article class="timeline-card${ev.type === "death" ? " is-death" : ""}">
+                <div class="timeline-marker" aria-hidden="true">${ev.type === "death" ? "💀" : "⚡"}</div>
+                <div class="timeline-head">
+                  ${ev.celebrity ? `<h3 class="timeline-title">${esc(ev.celebrity)}</h3>` : `<h3 class="timeline-title" style="color:var(--amber-bright)">Health Watch Alert</h3>`}
+                  <span class="timeline-time">${esc(ev.displayTime || ev.timestamp || "")}</span>
+                </div>
+                <p class="timeline-msg">${esc(ev.message)}</p>
+                ${
+                  ev.sourceUrl
+                    ? `<div class="timeline-source"><a href="${esc(ev.sourceUrl)}" target="_blank" rel="noopener noreferrer">Source: ${esc(ev.sourceTitle || ev.sourceUrl)} ↗</a></div>`
+                    : ""
+                }
+              </article>`
+              )
+              .join("")}
+          </div>`
+    }
+  `;
+
+  container.querySelectorAll('input[name="sentFilter"]').forEach((r) => {
+    r.addEventListener("change", (e) => {
+      state.sentinelFilter = e.target.value;
+      renderSentinel();
+    });
+  });
+}
+
+// ==================== Analytics View ====================
+
+function renderAnalytics() {
+  const container = document.getElementById("view-analytics");
+  const s = state.seasonData;
+  if (!s) return;
+
+  if (s.picksSealed) {
+    container.innerHTML = `
+      <div class="section-header">
+        <div>
+          <h2 class="section-title">${esc(s.season)} Death Analytics</h2>
+          <p class="section-subtitle">Deep dive into picking overlap, age brackets, and lone wolf targets.</p>
+        </div>
+      </div>
+      <div class="empty-state">
+        🔒 ${esc(s.season)} analytics unlock automatically once the entry deadline passes (Jan 4, ${esc(s.season)} 11:59 PM COT).<br /><br />
+        <button type="button" class="btn btn-amber" id="an-view-2026">Inspect 2026 Archive Analytics →</button>
+      </div>
+    `;
+    container.querySelector("#an-view-2026")?.addEventListener("click", async () => {
+      await loadSeason(2026);
+      state.activeTab = "analytics";
+      renderAll();
+      syncUrl();
+    });
+    return;
+  }
+
+  const stats = computeAnalytics(s);
+  if (stats.totalUnique === 0) {
+    container.innerHTML = `<div class="empty-state">No drafted picks available yet for ${esc(s.season)} analytics.</div>`;
+    return;
+  }
+
+  const maxBucket = Math.max(1, ...stats.ageBuckets.map((b) => b.count));
+  const shownLoneWolves = state.loneWolfShowAll ? stats.loneWolves : stats.loneWolves.slice(0, 10);
+
+  container.innerHTML = `
+    <div class="section-header">
+      <div>
+        <h2 class="section-title">Death Analytics (${esc(s.season)})</h2>
+        <p class="section-subtitle">${stats.totalUnique} unique souls drafted across ${(s.players || []).length} players · Average Target Age: <strong>${esc(stats.averageAge)}</strong></p>
+      </div>
+    </div>
+
+    <div class="analytics-grid">
+      <!-- 1. Most Wanted -->
+      <article class="analytics-card">
+        <div class="analytics-card-head">
+          <h3>MOST WANTED</h3>
+          <span class="stat-row-sub">Top Consensus Picks</span>
+        </div>
+        <ul class="stat-list">
+          ${stats.mostWanted
+            .map(
+              (t) => `
+            <li class="stat-row">
+              <div class="stat-row-main">
+                <span class="stat-row-name">${t.deceased ? "💀 " : ""}${esc(t.name)}</span>
+                <span class="stat-row-sub">${t.age != null ? `(${t.age})` : ""}</span>
+              </div>
+              <span class="stat-pill">${t.picks} picks</span>
+            </li>`
+            )
+            .join("")}
+        </ul>
+      </article>
+
+      <!-- 2. Shared Braincells -->
+      <article class="analytics-card">
+        <div class="analytics-card-head">
+          <h3>SHARED BRAINCELLS</h3>
+          <span class="stat-row-sub">Roster Overlap</span>
+        </div>
+        <ul class="stat-list">
+          ${stats.sharedBraincells
+            .map(
+              (p) => `
+            <li class="stat-row">
+              <span class="stat-row-name">${esc(p.pair)}</span>
+              <span class="stat-pill stat-pill-amber">${p.matches} shared</span>
+            </li>`
+            )
+            .join("")}
+        </ul>
+      </article>
+
+      <!-- 3. Lone Wolf Picks -->
+      <article class="analytics-card">
+        <div class="analytics-card-head">
+          <h3>LONE WOLF PICKS (${stats.loneWolves.length})</h3>
+          <button type="button" class="btn btn-secondary btn-sm" id="toggle-lone-wolves">
+            ${state.loneWolfShowAll ? "Show Top 10" : `Show All (${stats.loneWolves.length})`}
+          </button>
+        </div>
+        <ul class="stat-list">
+          ${shownLoneWolves
+            .map(
+              (t) => `
+            <li class="stat-row">
+              <div class="stat-row-main">
+                <span class="stat-row-name">${t.deceased ? "💀 " : ""}${esc(t.name)}</span>
+                <span class="stat-row-sub">${t.age != null ? `(${t.age})` : ""}</span>
+              </div>
+              <span class="stat-row-sub">${esc(t.hunters[0])}</span>
+            </li>`
+            )
+            .join("")}
+        </ul>
+      </article>
+
+      <!-- 4. Century Club (90+) -->
+      <article class="analytics-card">
+        <div class="analytics-card-head">
+          <h3>THE CENTURY CLUB (90+)</h3>
+          <span class="stat-row-sub">Elder Statesmen</span>
+        </div>
+        <ul class="stat-list">
+          ${stats.centuryClub
+            .map(
+              (t) => `
+            <li class="stat-row">
+              <div class="stat-row-main">
+                <span class="stat-row-name">${t.deceased ? "💀 " : ""}${esc(t.name)}</span>
+                <span class="stat-row-sub">${t.picks} pick${t.picks === 1 ? "" : "s"}</span>
+              </div>
+              <span class="stat-pill stat-pill-amber">Age ${t.age}</span>
+            </li>`
+            )
+            .join("")}
+        </ul>
+      </article>
+
+      <!-- 5. Youth Gone Wild (<50) -->
+      <article class="analytics-card">
+        <div class="analytics-card-head">
+          <h3>YOUTH GONE WILD (&lt;50)</h3>
+          <span class="stat-row-sub">High-Point Longshots</span>
+        </div>
+        <ul class="stat-list">
+          ${stats.youthGoneWild
+            .map(
+              (t) => `
+            <li class="stat-row">
+              <div class="stat-row-main">
+                <span class="stat-row-name">${t.deceased ? "💀 " : ""}${esc(t.name)}</span>
+                <span class="stat-row-sub">${t.picks} pick${t.picks === 1 ? "" : "s"}</span>
+              </div>
+              <span class="stat-pill">Age ${t.age}</span>
+            </li>`
+            )
+            .join("")}
+        </ul>
+      </article>
+
+      <!-- 6. Age Distribution -->
+      <article class="analytics-card">
+        <div class="analytics-card-head">
+          <h3>AGE DISTRIBUTION</h3>
+          <span class="stat-row-sub">Unique Drafted Targets</span>
+        </div>
+        <div class="age-chart" role="img" aria-label="Age distribution bar chart">
+          ${stats.ageBuckets
+            .map((b) => {
+              const pct = Math.max(6, Math.round((b.count / maxBucket) * 100));
+              return `
+                <div class="age-bar-col">
+                  <span class="age-bar-val">${b.count}</span>
+                  <div class="age-bar" style="height:${pct}%"></div>
+                  <span class="age-bar-label">${esc(b.range)}</span>
+                </div>`;
+            })
+            .join("")}
+        </div>
+        <div class="age-avg-footer">Average Age: <strong>${esc(stats.averageAge)}</strong></div>
+      </article>
+    </div>
+  `;
+
+  container.querySelector("#toggle-lone-wolves")?.addEventListener("click", () => {
+    state.loneWolfShowAll = !state.loneWolfShowAll;
+    renderAnalytics();
+  });
+}
+
+// ==================== Rules View ====================
+
+function renderRules() {
+  const container = document.getElementById("view-rules");
+  const s = state.seasonData;
+  const r = s?.rules;
+  if (!r) return;
+
+  container.innerHTML = `
+    <div class="section-header">
+      <div>
+        <h2 class="section-title">Official Rules — The ${esc(s.season)} Reaper Protocols</h2>
+        <p class="section-subtitle">${esc(r.objective)}</p>
+      </div>
+    </div>
+
+    <div class="card card-crimson">
+      <div style="font-family:var(--font-mono);font-size:0.75rem;letter-spacing:0.12em;color:#fca5a5">SCORING FORMULA</div>
+      <div class="formula-box">${esc(r.formula)}</div>
+
+      <ul class="protocol-list">
+        <li><strong>Eligible Deaths:</strong> Must occur from <strong>${esc(r.eligibleWindow)}</strong>.</li>
+        <li><strong>Deadlines:</strong> ${esc(r.deadline)}</li>
+        <li><strong>Reporting &amp; Sentinel:</strong> ${esc(r.reporting)}</li>
+        <li><strong>The Golden Rule:</strong> <span style="color:#fca5a5;font-weight:700">${esc(r.goldenRule)}</span></li>
+      </ul>
+    </div>
+
+    <h3 style="font-family:var(--font-display);margin:1.75rem 0 0.5rem;color:var(--amber-bright);letter-spacing:0.06em">Bonus Schedule</h3>
+    <div class="bonus-grid">
+      ${(r.bonuses || [])
+        .map(
+          (b) => `
+        <article class="bonus-card bonus-${esc(b.color || "slate")}">
+          <div class="bonus-card-head">
+            <span class="bonus-card-title">${esc(b.name)}</span>
+            <span class="bonus-card-pts">+${esc(b.points)}</span>
+          </div>
+          <p>${esc(b.description)}</p>
+        </article>`
+        )
+        .join("")}
+    </div>
+  `;
+}
+
+// ==================== All-Time / Hall of Fame View ====================
+
+async function renderAllTime() {
+  const container = document.getElementById("view-alltime");
+  container.innerHTML = `<div class="loading-state">Compiling multi-year Hall of Fame records…</div>`;
+  await ensureAllSeasonsLoaded();
+
+  const seasons = (state.seasonsIndex?.seasons || [])
+    .map((meta) => state.allSeasonsCache.get(meta.year))
+    .filter((d) => d && !d.picksSealed && (d.players || []).length > 0);
+
+  const careerMap = new Map();
+  const champRows = [];
+  const globalPickFreq = new Map();
+  const topHits = [];
+
+  for (const s of seasons) {
+    const standings = computeStandings(s);
+    if (standings.length > 0) {
+      champRows.push({
+        year: s.season,
+        status: s.status,
+        winner: standings[0].name,
+        score: standings[0].score,
+        deaths: standings[0].deaths,
+        runnerUp: standings[1] ? `${standings[1].name} (${standings[1].score})` : "—",
+      });
+    }
+
+    for (const r of standings) {
+      if (!careerMap.has(r.name)) {
+        careerMap.set(r.name, { name: r.name, seasons: 0, deaths: 0, points: 0, bestSeason: 0, titles: 0 });
+      }
+      const c = careerMap.get(r.name);
+      c.seasons += 1;
+      c.deaths += r.deaths;
+      c.points += r.score;
+      if (r.score > c.bestSeason) c.bestSeason = r.score;
+      if (r.rank === 1 && r.score > 0) c.titles += 1;
+
+      for (const pk of r.scoredPicks) {
+        globalPickFreq.set(pk.canonicalName, (globalPickFreq.get(pk.canonicalName) || 0) + 1);
+        if (pk.deceased) {
+          topHits.push({ year: s.season, celebrity: pk.canonicalName, age: pk.ageAtDeath, points: pk.basePoints, player: r.name });
+        }
+      }
+    }
+  }
+
+  const career = Array.from(careerMap.values()).sort((a, b) => b.points - a.points || b.deaths - a.deaths || a.name.localeCompare(b.name));
+  const mostDrafted = Array.from(globalPickFreq.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 8);
+
+  // Dedupe top single-pick hits by year + celebrity
+  const uniqueHits = [];
+  const seenHit = new Set();
+  for (const h of topHits.sort((a, b) => b.points - a.points)) {
+    const k = `${h.year}:${h.celebrity}`;
+    if (!seenHit.has(k)) {
+      seenHit.add(k);
+      uniqueHits.push(h);
+    }
+  }
+
+  container.innerHTML = `
+    <div class="section-header">
+      <div>
+        <h2 class="section-title">All-Time Hall of Fame</h2>
+        <p class="section-subtitle">Cumulative multi-year standings across ${seasons.length} completed/active season${seasons.length === 1 ? "" : "s"}.</p>
+      </div>
+    </div>
+
+    <div class="podium-grid">
+      ${champRows
+        .map(
+          (ch) => `
+        <article class="podium-card podium-1" style="cursor:default">
+          <div class="podium-top">
+            <span class="podium-rank">👑 ${esc(ch.year)} ${ch.status === "archived" ? "Champion / Leader" : "Current Leader"}</span>
+            <span class="podium-deaths">💀 ${ch.deaths}</span>
+          </div>
+          <div class="podium-name">${esc(ch.winner)}</div>
+          <div class="podium-score-row">
+            <span class="podium-score">${ch.score}</span>
+            <span class="podium-pts-label">PTS</span>
+          </div>
+          <div class="stat-row-sub">Runner-up: ${esc(ch.runnerUp)}</div>
+        </article>`
+        )
+        .join("")}
+    </div>
+
+    <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="career-caption" style="margin-bottom:1.5rem">
+      <table class="data-table">
+        <caption id="career-caption">All-Time Career Standings</caption>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Player</th>
+            <th style="text-align:right">Seasons</th>
+            <th style="text-align:right">Total Deaths</th>
+            <th style="text-align:right">Best Season</th>
+            <th style="text-align:right">Career Points</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${career
+            .map(
+              (c, idx) => `
+            <tr>
+              <td><span class="rank-badge ${idx < 3 ? `rank-${idx + 1}` : ""}">${idx + 1}</span></td>
+              <td><strong>${esc(c.name)}</strong> ${c.titles > 0 ? `<span class="bonus-chip">👑 ${c.titles}</span>` : ""}</td>
+              <td class="num-cell">${c.seasons}</td>
+              <td class="num-cell">💀 ${c.deaths}</td>
+              <td class="num-cell">${c.bestSeason}</td>
+              <td class="score-cell">${c.points}</td>
+            </tr>`
+            )
+            .join("")}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="analytics-grid">
+      <article class="analytics-card">
+        <div class="analytics-card-head">
+          <h3>MOST DRAFTED ALL-TIME</h3>
+          <span class="stat-row-sub">Cross-Season Appearances</span>
+        </div>
+        <ul class="stat-list">
+          ${mostDrafted
+            .map(
+              ([name, count]) => `
+            <li class="stat-row">
+              <span class="stat-row-name">${esc(name)}</span>
+              <span class="stat-pill">${count} total picks</span>
+            </li>`
+            )
+            .join("")}
+        </ul>
+      </article>
+
+      <article class="analytics-card">
+        <div class="analytics-card-head">
+          <h3>BIGGEST SINGLE-PICK SCORES</h3>
+          <span class="stat-row-sub">Base Points (100 - Age)</span>
+        </div>
+        <ul class="stat-list">
+          ${uniqueHits
+            .slice(0, 8)
+            .map(
+              (h) => `
+            <li class="stat-row">
+              <div class="stat-row-main">
+                <span class="stat-row-name">💀 ${esc(h.celebrity)}</span>
+                <span class="stat-row-sub">(${esc(h.year)}, Age ${esc(h.age)})</span>
+              </div>
+              <span class="stat-pill stat-pill-amber">+${h.points} pts</span>
+            </li>`
+            )
+            .join("")}
+        </ul>
+      </article>
+    </div>
+  `;
+}
+
+// ==================== 2027 Entry Portal ====================
+
+function loadDraftFromStorage(year) {
+  try {
+    const raw = localStorage.getItem(DRAFT_STORAGE_KEY + year);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.picks)) {
+        state.draft = { playerName: parsed.playerName || "", picks: parsed.picks.slice(0, 20) };
+        return;
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  state.draft = { playerName: "", picks: [] };
+}
+
+function saveDraftToStorage(year) {
+  try {
+    localStorage.setItem(DRAFT_STORAGE_KEY + year, JSON.stringify(state.draft));
+  } catch {
+    // ignore
+  }
+}
+
+function updateCountdownDisplay(deadlineIso) {
+  const el = document.getElementById("entry-countdown-val");
+  if (!el) return;
+  const diff = Date.parse(deadlineIso) - Date.now();
+  if (diff <= 0) {
+    el.textContent = "ENTRIES LOCKED";
+    return;
+  }
+  const d = Math.floor(diff / 86400000);
+  const h = Math.floor((diff % 86400000) / 3600000);
+  const m = Math.floor((diff % 3600000) / 60000);
+  const s = Math.floor((diff % 60000) / 1000);
+  el.textContent = `${d}d ${String(h).padStart(2, "0")}h ${String(m).padStart(2, "0")}m ${String(s).padStart(2, "0")}s`;
+}
+
+function renderEntryPortal() {
+  const container = document.getElementById("view-entry");
+  const s = state.seasonData;
+  if (!s) return;
+
+  if (state.countdownTimer) clearInterval(state.countdownTimer);
+
+  if (s.entriesLocked || s.status !== "open") {
+    container.innerHTML = `<div class="empty-state">Entries for ${esc(s.season)} are now locked. Check the Leaderboard &amp; Rosters tabs!</div>`;
+    return;
+  }
+
+  const required = s.picksPerPlayer || 20;
+  const count = state.draft.picks.length;
+  const pct = Math.min(100, Math.round((count / required) * 100));
+  const submittedNames = (s.players || []).map((p) => p.name);
+  const suggestions = (s.returningPlayers || []).filter((n) => !submittedNames.some((sn) => sn.toLowerCase() === n.toLowerCase()));
+
+  container.innerHTML = `
+    <div class="card card-crimson entry-hero">
+      <div>
+        <div style="font-family:var(--font-mono);font-size:0.75rem;color:#fca5a5;letter-spacing:0.14em">OFFICIAL DRAFT SUBMISSION</div>
+        <h2 class="section-title" style="margin-top:0.25rem">Populate Your ${esc(s.season)} Death Pool Picks</h2>
+        <p class="section-subtitle" style="max-width:64ch">
+          Draft <strong>${required} living celebrities</strong>. Use the live Wikidata lookup below to verify ages and confirm nobody is already deceased.
+          Your roster is <strong>sealed &amp; hidden from other players</strong> until entries lock on <strong>Jan 4, ${esc(s.season)} at 11:59 PM COT</strong>.
+        </p>
+      </div>
+      <div class="countdown-box">
+        <div class="countdown-label">Lock Countdown (COT)</div>
+        <div class="countdown-value" id="entry-countdown-val">--</div>
+        <div class="stat-row-sub" style="margin-top:0.25rem">${submittedNames.length} roster${submittedNames.length === 1 ? "" : "s"} sealed</div>
+      </div>
+    </div>
+
+    <div class="entry-layout">
+      <!-- Left: Player Name + Wikidata Celebrity Search -->
+      <div class="card">
+        <form id="entry-search-form" novalidate>
+          <!-- Honeypot field hidden from assistive tech -->
+          <div class="visually-hidden" aria-hidden="true">
+            <label for="entry-website">Website</label>
+            <input type="text" id="entry-website" name="website" tabindex="-1" autocomplete="off" />
+          </div>
+
+          <div class="control-group" style="margin-bottom:1.15rem">
+            <label for="entry-player-name">Your Player / Team Name <span aria-hidden="true">*</span></label>
+            <input
+              id="entry-player-name"
+              name="playerName"
+              type="text"
+              class="dp-input"
+              list="returning-players-list"
+              placeholder="e.g. Bill, Aidan, James &amp; Margaret…"
+              value="${esc(state.draft.playerName)}"
+              maxlength="60"
+              required
+              autocomplete="name"
+            />
+            <datalist id="returning-players-list">
+              ${suggestions.map((n) => `<option value="${esc(n)}"></option>`).join("")}
+            </datalist>
+            <span class="form-hint">Your draft auto-saves locally in this browser until you submit.</span>
+          </div>
+
+          <div class="control-group">
+            <label for="celeb-lookup-input">Search &amp; Add Celebrity (Wikidata Live Verification)</label>
+            <div style="display:flex;gap:0.5rem">
+              <input
+                id="celeb-lookup-input"
+                type="search"
+                class="dp-input"
+                placeholder="Type a celebrity name (e.g. Dick Van Dyke, Mel Brooks)…"
+                autocomplete="off"
+                spellcheck="false"
+                enterkeyhint="search"
+              />
+              <button type="submit" class="btn btn-secondary" id="celeb-lookup-btn">Lookup</button>
+            </div>
+            <span class="form-hint">Verifies birth date, age for ${esc(s.season)}, and catches anyone already deceased.</span>
+          </div>
+        </form>
+
+        <div id="lookup-status" class="form-hint" aria-live="polite" style="margin-top:0.6rem"></div>
+        <div id="lookup-results" class="lookup-results"></div>
+
+        <details style="margin-top:1.25rem;border-top:1px solid var(--border-subtle);padding-top:0.9rem">
+          <summary style="cursor:pointer;font-family:var(--font-mono);font-size:0.8rem;color:var(--text-muted)">
+            Can't find someone on Wikidata? Add manually →
+          </summary>
+          <div style="display:grid;grid-template-columns:1fr 100px auto;gap:0.5rem;margin-top:0.75rem;align-items:end">
+            <div class="control-group" style="min-width:0">
+              <label for="manual-celeb-name">Celebrity Name</label>
+              <input id="manual-celeb-name" type="text" class="dp-input" placeholder="Full name" maxlength="100" />
+            </div>
+            <div class="control-group" style="min-width:0">
+              <label for="manual-celeb-age">Age (opt)</label>
+              <input id="manual-celeb-age" type="text" inputmode="numeric" pattern="\\d{1,3}" class="dp-input" placeholder="e.g. 84" />
+            </div>
+            <button type="button" class="btn btn-secondary" id="manual-add-btn">Add</button>
+          </div>
+        </details>
+
+        ${
+          submittedNames.length > 0
+            ? `<div style="margin-top:1.25rem;border-top:1px solid var(--border-subtle);padding-top:0.9rem">
+                 <div class="stat-row-sub" style="margin-bottom:0.45rem">ALREADY SEALED FOR ${esc(s.season)}:</div>
+                 <div class="bonus-chip-row">${submittedNames.map((n) => `<span class="bonus-chip">🔒 ${esc(n)}</span>`).join("")}</div>
+               </div>`
+            : ""
+        }
+      </div>
+
+      <!-- Right: 20-Slot Roster Builder -->
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem">
+          <h3 style="margin:0;font-family:var(--font-display);font-size:1.1rem;color:var(--amber-bright)">
+            Your ${esc(s.season)} Roster (${count} / ${required})
+          </h3>
+          ${
+            count > 0
+              ? `<button type="button" class="btn btn-secondary btn-sm" id="clear-draft-btn">Clear</button>`
+              : ""
+          }
+        </div>
+        <div class="progress-bar-wrap" role="progressbar" aria-valuenow="${count}" aria-valuemin="0" aria-valuemax="${required}">
+          <div class="progress-bar-fill" style="width:${pct}%"></div>
+        </div>
+
+        <div id="entry-error-box"></div>
+
+        <ol class="draft-slots" id="draft-slots-list">
+          ${Array.from({ length: required }, (_, i) => {
+            const pk = state.draft.picks[i];
+            if (!pk) {
+              return `<li class="draft-slot draft-slot-empty"><span>#${i + 1} — Empty slot</span></li>`;
+            }
+            return `
+              <li class="draft-slot">
+                <div class="pick-row-left">
+                  <span class="pick-num">#${i + 1}</span>
+                  <span class="pick-name">${esc(pk.displayName)}</span>
+                  <span class="pick-age">${pk.ageAtStart != null ? `Age ${pk.ageAtStart}` : ""}${pk.wikidataId ? " ✓" : ""}</span>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" data-remove-pick="${i}" aria-label="Remove ${esc(pk.displayName)}">✕</button>
+              </li>`;
+          }).join("")}
+        </ol>
+
+        <div style="margin-top:1.15rem;display:flex;flex-direction:column;gap:0.5rem">
+          <button type="button" class="btn btn-primary" id="submit-roster-btn">
+            🔒 Seal &amp; Submit ${required} Picks for ${esc(s.season)}
+          </button>
+          <span class="form-hint" style="text-align:center">You'll get a final confirmation screen before locking your picks.</span>
+        </div>
+      </div>
+    </div>
+  `;
+
+  updateCountdownDisplay(s.entryDeadline);
+  state.countdownTimer = setInterval(() => updateCountdownDisplay(s.entryDeadline), 1000);
+
+  // Wire player name persistence
+  const nameInput = container.querySelector("#entry-player-name");
+  nameInput.addEventListener("input", (e) => {
+    state.draft.playerName = e.target.value;
+    saveDraftToStorage(s.season);
+  });
+
+  // Wire Wikidata search (debounced + submit)
+  const lookupInput = container.querySelector("#celeb-lookup-input");
+  const lookupStatus = container.querySelector("#lookup-status");
+  const lookupResults = container.querySelector("#lookup-results");
+  let debounceId = null;
+
+  async function runLookup() {
+    const q = lookupInput.value.trim();
+    if (q.length < 2) {
+      lookupResults.innerHTML = "";
+      lookupStatus.textContent = "";
+      return;
+    }
+    lookupStatus.textContent = `Searching Wikidata for "${q}"…`;
+    try {
+      const res = await fetch(`/api/lookup?q=${encodeURIComponent(q)}&date=${encodeURIComponent(s.eligibleStart)}`);
+      const data = await res.json();
+      const results = data.results || [];
+      if (results.length === 0) {
+        lookupStatus.textContent = `No Wikidata human matches for "${q}". You can still add them manually below.`;
+        lookupResults.innerHTML = "";
+        return;
+      }
+      lookupStatus.textContent = `Found ${results.length} match${results.length === 1 ? "" : "es"}:`;
+      lookupResults.innerHTML = results
+        .map((r, idx) => {
+          const alreadyPicked = state.draft.picks.some(
+            (p) => p.canonicalName.toLowerCase() === r.canonicalName.toLowerCase()
+          );
+          return `
+            <div class="lookup-item${r.alreadyDeceased ? " is-dead-warn" : ""}">
+              <div class="lookup-meta">
+                <div class="lookup-name">
+                  ${esc(r.canonicalName)}
+                  ${r.age != null ? `<span class="stat-row-sub">· Age ${esc(r.age)}</span>` : ""}
+                  ${r.alreadyDeceased ? `<span class="bonus-chip" style="margin-left:0.4rem">💀 ALREADY DECEASED (${esc(r.deathDate)})</span>` : ""}
+                </div>
+                <div class="lookup-desc">${esc(r.description || "Public figure")}${r.birthDate ? ` · Born ${esc(r.birthDate)}` : ""}</div>
+              </div>
+              <button
+                type="button"
+                class="btn ${r.alreadyDeceased ? "btn-secondary" : "btn-amber"} btn-sm"
+                data-add-result="${idx}"
+                ${r.alreadyDeceased || alreadyPicked || state.draft.picks.length >= required ? "disabled" : ""}
+              >
+                ${r.alreadyDeceased ? "Ineligible" : alreadyPicked ? "Drafted ✓" : "+ Add"}
+              </button>
+            </div>`;
+        })
+        .join("");
+
+      lookupResults.querySelectorAll("[data-add-result]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const item = results[Number(btn.dataset.addResult)];
+          if (!item || item.alreadyDeceased) return;
+          addPickToDraft({
+            displayName: item.canonicalName,
+            canonicalName: item.canonicalName,
+            wikidataId: item.wikidataId,
+            birthDate: item.birthDate,
+            ageAtStart: item.age,
+          });
+        });
+      });
+    } catch {
+      lookupStatus.textContent = "Lookup temporarily unavailable — you can add picks manually below.";
+    }
+  }
+
+  lookupInput.addEventListener("input", () => {
+    clearTimeout(debounceId);
+    debounceId = setTimeout(runLookup, 380);
+  });
+
+  container.querySelector("#entry-search-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    clearTimeout(debounceId);
+    runLookup();
+  });
+
+  // Manual pick add
+  container.querySelector("#manual-add-btn").addEventListener("click", () => {
+    const mName = container.querySelector("#manual-celeb-name").value.trim();
+    const mAgeRaw = container.querySelector("#manual-celeb-age").value.trim();
+    if (mName.length < 2) {
+      showToast("Enter a celebrity name first.", true);
+      return;
+    }
+    const ageNum = mAgeRaw ? Number(mAgeRaw) : null;
+    addPickToDraft({
+      displayName: mName,
+      canonicalName: mName,
+      wikidataId: null,
+      birthDate: null,
+      ageAtStart: Number.isFinite(ageNum) ? ageNum : null,
+    });
+  });
+
+  // Remove pick buttons
+  container.querySelectorAll("[data-remove-pick]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.removePick);
+      state.draft.picks.splice(idx, 1);
+      saveDraftToStorage(s.season);
+      renderEntryPortal();
+    });
+  });
+
+  container.querySelector("#clear-draft-btn")?.addEventListener("click", () => {
+    openDialog({
+      title: "Clear Draft Roster?",
+      bodyHtml: `<p>Remove all ${state.draft.picks.length} picks currently in your draft?</p>`,
+      footerHtml: `
+        <button type="button" class="btn btn-secondary" data-dialog-close autofocus>Cancel</button>
+        <button type="button" class="btn btn-primary" id="confirm-clear-draft">Clear All</button>
+      `,
+      onOpen(dlg) {
+        dlg.querySelector("#confirm-clear-draft").addEventListener("click", () => {
+          state.draft.picks = [];
+          saveDraftToStorage(s.season);
+          dlg.close("ok");
+          renderEntryPortal();
+        });
+      },
+    });
+  });
+
+  // Submit button -> validate & open confirmation dialog
+  container.querySelector("#submit-roster-btn").addEventListener("click", () => {
+    const errBox = container.querySelector("#entry-error-box");
+    const playerName = (container.querySelector("#entry-player-name").value || "").trim();
+    state.draft.playerName = playerName;
+    saveDraftToStorage(s.season);
+
+    if (playerName.length < 2) {
+      errBox.innerHTML = `<div class="error-banner">Please enter your Player / Team Name before submitting.</div>`;
+      container.querySelector("#entry-player-name").focus();
+      return;
+    }
+    if (state.draft.picks.length !== required) {
+      errBox.innerHTML = `<div class="error-banner">You have drafted ${state.draft.picks.length} of ${required} celebrities. Add ${required - state.draft.picks.length} more to seal your roster.</div>`;
+      lookupInput.focus();
+      return;
+    }
+    errBox.innerHTML = "";
+
+    const websiteTrap = container.querySelector("#entry-website").value;
+    openDialog({
+      title: `Confirm & Seal ${s.season} Roster`,
+      bodyHtml: `
+        <p style="margin-top:0">Submitting as <strong>${esc(playerName)}</strong>. Once sealed, your 20 picks will stay hidden from all other contestants until <strong>Jan 4, ${esc(s.season)} 11:59 PM COT</strong>.</p>
+        <ol class="roster-list" style="max-height:42vh;overflow-y:auto">
+          ${state.draft.picks
+            .map(
+              (pk, i) => `
+            <li class="pick-row">
+              <div class="pick-row-left">
+                <span class="pick-num">#${i + 1}</span>
+                <span class="pick-name">${esc(pk.displayName)}</span>
+              </div>
+              <span class="pick-age">${pk.ageAtStart != null ? `Age ${pk.ageAtStart}` : "—"}</span>
+            </li>`
+            )
+            .join("")}
+        </ol>
+      `,
+      footerHtml: `
+        <button type="button" class="btn btn-secondary" data-dialog-close autofocus>Go Back &amp; Edit</button>
+        <button type="button" class="btn btn-primary" id="confirm-seal-btn">🔒 Seal My Roster</button>
+      `,
+      onOpen(dlg) {
+        const btn = dlg.querySelector("#confirm-seal-btn");
+        btn.addEventListener("click", async () => {
+          btn.disabled = true;
+          btn.textContent = "Sealing…";
+          try {
+            const res = await fetch("/api/entries", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                season: s.season,
+                playerName,
+                website: websiteTrap,
+                picks: state.draft.picks,
+              }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              dlg.close("error");
+              errBox.innerHTML = `<div class="error-banner">${esc(data.error || "Submission failed.")}</div>`;
+              showToast(data.error || "Submission failed.", true);
+              return;
+            }
+            dlg.close("submitted");
+            state.draft = { playerName: "", picks: [] };
+            localStorage.removeItem(DRAFT_STORAGE_KEY + s.season);
+            await loadSeason(s.season);
+            renderAll();
+            showToast(data.message || "Roster sealed successfully!");
+          } catch {
+            btn.disabled = false;
+            btn.textContent = "🔒 Seal My Roster";
+            showToast("Network error while submitting roster.", true);
+          }
+        });
+      },
+    });
+  });
+}
+
+function addPickToDraft(pick) {
+  const required = state.seasonData?.picksPerPlayer || 20;
+  if (state.draft.picks.length >= required) {
+    showToast(`Your roster already has ${required} picks!`, true);
+    return;
+  }
+  if (state.draft.picks.some((p) => p.canonicalName.toLowerCase() === pick.canonicalName.toLowerCase())) {
+    showToast(`${pick.canonicalName} is already on your roster.`, true);
+    return;
+  }
+  state.draft.picks.push(pick);
+  saveDraftToStorage(state.currentYear);
+  showToast(`Added ${pick.displayName} (${state.draft.picks.length}/${required})`);
+  renderEntryPortal();
+}
+
+// ==================== Commissioner Admin View ====================
+
+async function renderAdminView() {
+  const container = document.getElementById("view-admin");
+  container.innerHTML = `<div class="loading-state">Checking commissioner session…</div>`;
+
+  try {
+    const sesRes = await fetch("/api/admin/session", { credentials: "same-origin" });
+    const ses = await sesRes.json();
+    state.adminAuthed = Boolean(ses.authenticated);
+  } catch {
+    state.adminAuthed = false;
+  }
+
+  if (!state.adminAuthed) {
+    container.innerHTML = `
+      <div class="card card-crimson" style="max-width:460px;margin:2rem auto">
+        <h2 class="section-title" style="font-size:1.45rem;margin-bottom:0.35rem">Commissioner Crypt Access</h2>
+        <p class="section-subtitle" style="margin-bottom:1.15rem">Sign in to manage 2027 entries, lock/reveal rosters, confirm or undo deaths, trigger Sentinel scans, and export GitHub JSON snapshots.</p>
+        <form id="admin-login-form">
+          <div class="control-group" style="margin-bottom:1rem">
+            <label for="admin-password">Commissioner Password</label>
+            <div style="display:flex;gap:0.5rem">
+              <input id="admin-password" name="password" type="password" class="dp-input" autocomplete="current-password" required />
+              <button type="button" class="btn btn-secondary" id="toggle-pw-btn" aria-pressed="false" aria-label="Show password">Show</button>
+            </div>
+          </div>
+          <div id="admin-login-err"></div>
+          <button type="submit" class="btn btn-primary" style="width:100%">Unlock Admin Panel</button>
+        </form>
+      </div>
+    `;
+
+    const pwInput = container.querySelector("#admin-password");
+    const toggleBtn = container.querySelector("#toggle-pw-btn");
+    toggleBtn.addEventListener("click", () => {
+      const showing = pwInput.type === "text";
+      pwInput.type = showing ? "password" : "text";
+      toggleBtn.setAttribute("aria-pressed", String(!showing));
+      toggleBtn.textContent = showing ? "Show" : "Hide";
+    });
+
+    container.querySelector("#admin-login-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const res = await fetch("/api/admin/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ password: pwInput.value }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        container.querySelector("#admin-login-err").innerHTML = `<div class="error-banner">${esc(data.error || "Login failed")}</div>`;
+        return;
+      }
+      showToast("Commissioner session unlocked.");
+      renderAdminView();
+    });
+    return;
+  }
+
+  // Authenticated: fetch full unsealed 2027 admin data
+  const adminYear = state.seasonsIndex?.defaultSeason || 2027;
+  const res = await fetch(`/api/admin/season/${adminYear}`, { credentials: "same-origin" });
+  if (!res.ok) {
+    container.innerHTML = `<div class="error-banner">Failed to load admin season data.</div>`;
+    return;
+  }
+  const d = await res.json();
+  state.adminData = d;
+
+  const uniqueCelebs = Object.keys(d.celebrities || {}).sort((a, b) => a.localeCompare(b));
+  const deathRecords = d.deathRecords || [];
+  const entries = d.players || [];
+  const sentinelEvents = d.sentinel || [];
+  const sentinelRuns = d.sentinelRuns || [];
+
+  container.innerHTML = `
+    <div class="admin-grid">
+      <div class="section-header" style="margin-bottom:0">
+        <div>
+          <h2 class="section-title">Commissioner Console — ${esc(d.season)}</h2>
+          <p class="section-subtitle">Manage sealed entries, death confirmations/undos, bonuses, automated Sentinel scans, and GitHub archive exports.</p>
+        </div>
+        <div style="display:flex;gap:0.6rem;flex-wrap:wrap">
+          <a href="/api/admin/export/${esc(d.season)}" class="btn btn-amber" download="${esc(d.season)}.json">⬇ Export ${esc(d.season)}.json</a>
+          <button type="button" class="btn btn-secondary" id="admin-logout-btn">Sign Out</button>
+        </div>
+      </div>
+
+      <!-- 1. Season Lock & Window Settings -->
+      <div class="card card-crimson">
+        <div class="admin-toolbar">
+          <div>
+            <h3 style="margin:0;font-family:var(--font-display);color:var(--amber-bright)">Season Lock &amp; Visibility</h3>
+            <p class="form-hint" style="margin:0.25rem 0 0">
+              Current state: <strong>${d.entriesLocked ? "🔒 LOCKED (Rosters Public, Scoring Live)" : "✍️ OPEN (Accepting Entries, Picks Sealed from Public)"}</strong>
+            </p>
+          </div>
+          <button type="button" class="btn ${d.entriesLocked ? "btn-secondary" : "btn-primary"}" id="toggle-lock-btn">
+            ${d.entriesLocked ? "Re-Open Entries & Seal Picks" : "🔒 Lock Season & Reveal All 2027 Rosters"}
+          </button>
+        </div>
+      </div>
+
+      <!-- 2. Confirm Death & Award Bonuses -->
+      <div class="card">
+        <h3 style="margin:0 0 0.75rem;font-family:var(--font-display);color:var(--amber-bright)">Confirm Death &amp; Bonuses</h3>
+        <form id="admin-death-form">
+          <div class="admin-form-grid">
+            <div class="control-group">
+              <label for="death-celeb">Celebrity Name</label>
+              <input id="death-celeb" type="text" class="dp-input" list="admin-celebs-list" placeholder="Select or type celebrity" required />
+              <datalist id="admin-celebs-list">
+                ${uniqueCelebs.map((c) => `<option value="${esc(c)}"></option>`).join("")}
+              </datalist>
+            </div>
+            <div class="control-group">
+              <label for="death-date">Date of Death</label>
+              <input id="death-date" type="date" class="dp-input" value="${new Date().toISOString().slice(0, 10)}" required />
+            </div>
+            <div class="control-group">
+              <label for="death-age">Age at Death</label>
+              <input id="death-age" type="text" inputmode="numeric" pattern="\\d{1,3}" class="dp-input" placeholder="e.g. 84" required />
+            </div>
+          </div>
+          <div class="checkbox-row">
+            <label class="checkbox-item"><input type="checkbox" id="bonus-crime" /> Crime Involved (+10)</label>
+            <label class="checkbox-item"><input type="checkbox" id="bonus-suicide" /> Suicide (+20)</label>
+            <label class="checkbox-item"><input type="checkbox" id="bonus-birthday" /> Birthday Death (+50)</label>
+          </div>
+          <button type="submit" class="btn btn-primary">💀 Confirm Death &amp; Update Standings</button>
+        </form>
+
+        ${
+          deathRecords.length > 0
+            ? `<div style="margin-top:1.25rem">
+                 <div class="stat-row-sub" style="margin-bottom:0.5rem">RECORDED DEATHS (AUTO-WIKIDATA &amp; MANUAL):</div>
+                 <ul class="stat-list">
+                   ${deathRecords
+                     .map(
+                       (dr) => `
+                     <li class="lookup-item${dr.active ? " is-dead-warn" : ""}">
+                       <div>
+                         <strong>${esc(dr.canonical_name)}</strong>
+                         <span class="stat-row-sub">· ${esc(dr.death_date)} · Age ${esc(dr.age_at_death)} · Source: ${esc(dr.source)} ${dr.active ? "" : "(UNDONE)"}</span>
+                       </div>
+                       ${
+                         dr.active
+                           ? `<button type="button" class="btn btn-secondary btn-sm" data-undo-death="${esc(dr.id)}">↩ Undo Death</button>`
+                           : `<span class="stat-row-sub">Suppressed</span>`
+                       }
+                     </li>`
+                     )
+                     .join("")}
+                 </ul>
+               </div>`
+            : ""
+        }
+      </div>
+
+      <!-- 3. Submitted Entries (Unsealed for Commissioner) -->
+      <div class="card">
+        <h3 style="margin:0 0 0.75rem;font-family:var(--font-display);color:var(--amber-bright)">Submitted ${esc(d.season)} Entries (${entries.length})</h3>
+        ${
+          entries.length === 0
+            ? `<p class="form-hint">No entries submitted yet for ${esc(d.season)}.</p>`
+            : `<ul class="stat-list">
+                ${entries
+                  .map(
+                    (en) => `
+                  <li class="lookup-item">
+                    <div>
+                      <strong>${esc(en.name)}</strong>
+                      <span class="stat-row-sub">· ${(en.picks || []).length} picks · Submitted ${esc(new Date(en.submittedAt).toLocaleString())}</span>
+                    </div>
+                    <div style="display:flex;gap:0.45rem">
+                      <button type="button" class="btn btn-secondary btn-sm" data-view-entry="${esc(en.id)}">Inspect 20 Picks</button>
+                      <button type="button" class="btn btn-secondary btn-sm" data-del-entry="${esc(en.id)}" data-del-name="${esc(en.name)}">Delete</button>
+                    </div>
+                  </li>`
+                  )
+                  .join("")}
+              </ul>`
+        }
+      </div>
+
+      <!-- 4. Automated Sentinel Monitor & Manual Alerts -->
+      <div class="card">
+        <div class="admin-toolbar" style="margin-bottom:1rem">
+          <div>
+            <h3 style="margin:0;font-family:var(--font-display);color:var(--amber-bright)">Automated Reaper Sentinel</h3>
+            <p class="form-hint" style="margin:0.2rem 0 0">Runs every 6 hours automatically on Cloudflare Cron (Wikidata auto-death + Google News RSS + Workers AI).</p>
+          </div>
+          <button type="button" class="btn btn-amber" id="run-sentinel-btn">⚡ Run Sentinel Scan Now</button>
+        </div>
+
+        <form id="admin-alert-form" style="display:grid;grid-template-columns:200px 1fr auto;gap:0.6rem;align-items:end;margin-bottom:1rem">
+          <div class="control-group" style="min-width:0">
+            <label for="alert-celeb">Celebrity (opt)</label>
+            <input id="alert-celeb" type="text" class="dp-input" placeholder="e.g. Joe Biden" />
+          </div>
+          <div class="control-group" style="min-width:0">
+            <label for="alert-msg">Post Manual Sentinel Alert</label>
+            <input id="alert-msg" type="text" class="dp-input" placeholder="Hospitalization or health update…" required />
+          </div>
+          <button type="submit" class="btn btn-secondary">Post Alert</button>
+        </form>
+
+        ${
+          sentinelRuns.length > 0
+            ? `<div style="margin-bottom:1rem">
+                 <div class="stat-row-sub" style="margin-bottom:0.4rem">RECENT AUTOMATED SCANS:</div>
+                 <ul class="stat-list">
+                   ${sentinelRuns
+                     .map(
+                       (r) => `<li class="stat-row"><span class="stat-row-sub">${esc(new Date(r.started_at).toLocaleString())}</span><span>${esc(r.summary)}</span></li>`
+                     )
+                     .join("")}
+                 </ul>
+               </div>`
+            : ""
+        }
+
+        ${
+          sentinelEvents.length > 0
+            ? `<div class="stat-row-sub" style="margin-bottom:0.4rem">ACTIVE SENTINEL ITEMS:</div>
+               <ul class="stat-list">
+                 ${sentinelEvents
+                   .slice(0, 10)
+                   .map(
+                     (ev) => `
+                   <li class="lookup-item">
+                     <div style="font-size:0.86rem">${esc(ev.message)}</div>
+                     <button type="button" class="btn btn-secondary btn-sm" data-dismiss-sentinel="${esc(ev.id)}">Dismiss</button>
+                   </li>`
+                   )
+                   .join("")}
+               </ul>`
+            : ""
+        }
+      </div>
+    </div>
+  `;
+
+  // Wire admin actions
+  container.querySelector("#admin-logout-btn").addEventListener("click", async () => {
+    await fetch("/api/admin/logout", { method: "POST", credentials: "same-origin" });
+    state.adminAuthed = false;
+    showToast("Signed out of Commissioner Console.");
+    renderAdminView();
+  });
+
+  container.querySelector("#toggle-lock-btn").addEventListener("click", async () => {
+    const nextLocked = !d.entriesLocked;
+    const r = await fetch("/api/admin/settings", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ season: d.season, entriesLocked: nextLocked }),
+    });
+    if (r.ok) {
+      showToast(nextLocked ? `${d.season} season locked & rosters revealed!` : `${d.season} entries re-opened & sealed.`);
+      await loadSeason(d.season);
+      renderAdminView();
+    }
+  });
+
+  // Auto-fill age when selecting a drafted celebrity in the death form
+  const celebInput = container.querySelector("#death-celeb");
+  const dateInput = container.querySelector("#death-date");
+  const ageInput = container.querySelector("#death-age");
+  function tryAutofillAge() {
+    const rec = d.celebrities?.[celebInput.value.trim()];
+    if (rec?.birthDate && dateInput.value) {
+      const calc = calculateAgeOnDate(rec.birthDate, dateInput.value);
+      if (calc != null) ageInput.value = String(calc);
+    } else if (rec?.age != null && !ageInput.value) {
+      ageInput.value = String(rec.age);
+    }
+  }
+  celebInput.addEventListener("change", tryAutofillAge);
+  dateInput.addEventListener("change", tryAutofillAge);
+
+  container.querySelector("#admin-death-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const res = await fetch("/api/admin/deaths", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({
+        season: d.season,
+        canonicalName: celebInput.value.trim(),
+        birthDate: d.celebrities?.[celebInput.value.trim()]?.birthDate ?? null,
+        deathDate: dateInput.value,
+        ageAtDeath: Number(ageInput.value),
+        crimeBonus: container.querySelector("#bonus-crime").checked,
+        suicideBonus: container.querySelector("#bonus-suicide").checked,
+        birthdayBonus: container.querySelector("#bonus-birthday").checked,
+      }),
+    });
+    const out = await res.json();
+    if (!res.ok) {
+      showToast(out.error || "Failed to record death", true);
+      return;
+    }
+    showToast(`Confirmed death for ${out.canonicalName} (Age ${out.ageAtDeath}).`);
+    await loadSeason(d.season);
+    renderAdminView();
+  });
+
+  container.querySelectorAll("[data-undo-death]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const r = await fetch(`/api/admin/deaths/${btn.dataset.undoDeath}/undo`, {
+        method: "POST",
+        credentials: "same-origin",
+      });
+      if (r.ok) {
+        showToast("Death record undone & suppressed from auto-re-adding.");
+        await loadSeason(d.season);
+        renderAdminView();
+      }
+    });
+  });
+
+  container.querySelectorAll("[data-view-entry]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const en = entries.find((x) => x.id === btn.dataset.viewEntry);
+      if (!en) return;
+      openDialog({
+        title: `${en.name} — Sealed ${d.season} Picks`,
+        bodyHtml: `<ol class="roster-list">${(en.picks || [])
+          .map(
+            (pk) => `
+          <li class="pick-row">
+            <div class="pick-row-left"><span class="pick-num">#${pk.pickNumber}</span><span class="pick-name">${esc(pk.displayName)}</span></div>
+            <span class="pick-age">${pk.ageAtStart != null ? `Age ${pk.ageAtStart}` : ""}${pk.wikidataId ? ` · ${esc(pk.wikidataId)}` : ""}</span>
+          </li>`
+          )
+          .join("")}</ol>`,
+      });
+    });
+  });
+
+  container.querySelectorAll("[data-del-entry]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      openDialog({
+        title: `Delete ${btn.dataset.delName}'s Entry?`,
+        bodyHtml: `<p>Permanently delete <strong>${esc(btn.dataset.delName)}</strong>'s ${esc(d.season)} roster submission?</p>`,
+        footerHtml: `
+          <button type="button" class="btn btn-secondary" data-dialog-close autofocus>Cancel</button>
+          <button type="button" class="btn btn-primary" id="confirm-del-entry">Delete Entry</button>
+        `,
+        onOpen(dlg) {
+          dlg.querySelector("#confirm-del-entry").addEventListener("click", async () => {
+            const r = await fetch(`/api/admin/entries/${btn.dataset.delEntry}`, {
+              method: "DELETE",
+              credentials: "same-origin",
+            });
+            dlg.close("ok");
+            if (r.ok) {
+              showToast(`Deleted entry for ${btn.dataset.delName}.`);
+              await loadSeason(d.season);
+              renderAdminView();
+            }
+          });
+        },
+      });
+    });
+  });
+
+  container.querySelector("#run-sentinel-btn").addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = "Scanning Wikidata & News…";
+    try {
+      const r = await fetch("/api/admin/sentinel/scan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ season: d.season }),
+      });
+      const out = await r.json();
+      showToast(out.summary || "Sentinel scan finished.");
+      await loadSeason(d.season);
+      renderAdminView();
+    } catch {
+      showToast("Sentinel scan failed.", true);
+      btn.disabled = false;
+      btn.textContent = "⚡ Run Sentinel Scan Now";
+    }
+  });
+
+  container.querySelector("#admin-alert-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const celeb = container.querySelector("#alert-celeb").value.trim();
+    const msg = container.querySelector("#alert-msg").value.trim();
+    const r = await fetch("/api/admin/sentinel/alert", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ season: d.season, celebrity: celeb, message: msg }),
+    });
+    if (r.ok) {
+      showToast("Sentinel alert posted.");
+      await loadSeason(d.season);
+      renderAdminView();
+    }
+  });
+
+  container.querySelectorAll("[data-dismiss-sentinel]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const r = await fetch(`/api/admin/sentinel/${btn.dataset.dismissSentinel}`, {
+        method: "DELETE",
+        credentials: "same-origin",
+      });
+      if (r.ok) {
+        showToast("Sentinel alert dismissed.");
+        renderAdminView();
+      }
+    });
+  });
+}
+
+// ==================== Master Render & Boot ====================
+
+function renderCurrentView() {
+  if (state.isAdminRoute) {
+    renderAdminView();
+    return;
+  }
+  switch (state.activeTab) {
+    case "entry":
+      renderEntryPortal();
+      break;
+    case "leaderboard":
+      renderLeaderboard();
+      break;
+    case "rosters":
+      renderRosters();
+      break;
+    case "sentinel":
+      renderSentinel();
+      break;
+    case "analytics":
+      renderAnalytics();
+      break;
+    case "rules":
+      renderRules();
+      break;
+    case "alltime":
+      renderAllTime();
+      break;
+    default:
+      renderLeaderboard();
+  }
+}
+
+function renderAll() {
+  renderSeasonHeader();
+  renderMarquee();
+  if (state.isAdminRoute) {
+    openAdminView();
+  } else {
+    selectTab(state.activeTab);
+  }
+}
+
+async function init() {
+  setupDialogLightDismissFallback();
+
+  // Wire tab buttons & arrow-key navigation
+  const tabList = document.getElementById("main-tablist");
+  tabList.addEventListener("click", (e) => {
+    const btn = e.target.closest('[role="tab"]');
+    if (btn && !btn.hidden) selectTab(btn.dataset.tab);
+  });
+  tabList.addEventListener("keydown", (e) => {
+    const visibleTabs = Array.from(tabList.querySelectorAll('[role="tab"]:not([hidden])'));
+    const idx = visibleTabs.indexOf(document.activeElement);
+    if (idx === -1) return;
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      visibleTabs[(idx + 1) % visibleTabs.length].focus();
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      visibleTabs[(idx - 1 + visibleTabs.length) % visibleTabs.length].focus();
+    }
+  });
+
+  document.getElementById("admin-nav-btn").addEventListener("click", () => {
+    if (state.isAdminRoute) {
+      selectTab(state.seasonData?.status === "open" && !state.seasonData?.entriesLocked ? "entry" : "leaderboard");
+    } else {
+      openAdminView();
+    }
+  });
+
+  document.getElementById("brand-home").addEventListener("click", async (e) => {
+    e.preventDefault();
+    const defYear = state.seasonsIndex?.defaultSeason || 2027;
+    state.isAdminRoute = false;
+    await loadSeason(defYear);
+    state.activeTab = state.seasonData.status === "open" && !state.seasonData.entriesLocked ? "entry" : "leaderboard";
+    renderAll();
+    syncUrl();
+  });
+
+  document.getElementById("return-active-btn").addEventListener("click", async () => {
+    const defYear = state.seasonsIndex?.defaultSeason || 2027;
+    state.isAdminRoute = false;
+    await loadSeason(defYear);
+    state.activeTab = state.seasonData.status === "open" && !state.seasonData.entriesLocked ? "entry" : "leaderboard";
+    renderAll();
+    syncUrl();
+  });
+
+  try {
+    const idx = await loadSeasonsIndex();
+    const url = new URL(window.location.href);
+    const paramSeason = Number(url.searchParams.get("season"));
+    const paramTab = url.searchParams.get("tab");
+    const validYears = new Set(idx.seasons.map((s) => s.year));
+    const initialYear = validYears.has(paramSeason) ? paramSeason : idx.defaultSeason;
+
+    await loadSeason(initialYear);
+
+    if (url.pathname === "/admin" || paramTab === "admin") {
+      state.isAdminRoute = true;
+    } else if (paramTab && ["entry", "leaderboard", "rosters", "sentinel", "analytics", "rules", "alltime"].includes(paramTab)) {
+      if (paramTab === "entry" && (state.seasonData.entriesLocked || state.seasonData.status !== "open")) {
+        state.activeTab = "leaderboard";
+      } else {
+        state.activeTab = paramTab;
+      }
+    } else {
+      // On open pre-season (2027 Entry Portal), land directly on Entry Portal!
+      state.activeTab = state.seasonData.status === "open" && !state.seasonData.entriesLocked ? "entry" : "leaderboard";
+    }
+
+    renderAll();
+  } catch (err) {
+    document.getElementById("view-leaderboard").innerHTML =
+      `<div class="error-banner">Failed to initialize Death Pool: ${esc(err.message)}</div>`;
+  }
+}
+
+init();

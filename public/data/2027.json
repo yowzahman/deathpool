@@ -1,0 +1,43 @@
+{
+  "season": 2027,
+  "title": "DEATH POOL 2027",
+  "subtitle": "THE CLOCK IS TICKING",
+  "status": "open",
+  "entriesLocked": false,
+  "timezone": "America/Bogota",
+  "timezoneLabel": "Colombia Standard Time (COT)",
+  "entryDeadline": "2027-01-04T23:59:59-05:00",
+  "eligibleStart": "2027-01-05",
+  "eligibleEnd": "2027-12-31",
+  "picksPerPlayer": 20,
+  "returningPlayers": [
+    "Aidan",
+    "Bill",
+    "Carolina",
+    "Erica",
+    "James & Margaret",
+    "Justin",
+    "Manuel",
+    "Tonya"
+  ],
+  "rules": {
+    "objective": "Draft a team of 20 souls. The goal is to accumulate points based on their passing.",
+    "formula": "Points = 100 - (Age at Death)",
+    "eligibleWindow": "Jan 5, 2027 thru Dec 31, 2027",
+    "deadline": "All game times are Colombia Standard Time. Entries accepted through 11:59 PM Jan 4, 2027.",
+    "reporting": "Automated Reaper Sentinel monitors news and Wikidata around the clock; contestants may also report deaths and bonus eligibility.",
+    "goldenRule": "You may NOT kill the celebrity.",
+    "bonuses": [
+      { "id": "first_blood", "name": "First Blood", "points": 10, "color": "red", "description": "First death of the pool." },
+      { "id": "last_blood", "name": "Last Blood", "points": 20, "color": "slate", "description": "Last person to get their first death (only if everyone has at least 1 death)." },
+      { "id": "birthday_death", "name": "Birthday Death", "points": 50, "color": "purple", "description": "If celeb dies on their birthday." },
+      { "id": "crime_involved", "name": "Crime Involved", "points": 10, "color": "blue", "description": "Death involves a crime (robbery, murder, etc). Excludes drugs/suicide." },
+      { "id": "suicide", "name": "Suicide", "points": 20, "color": "orange", "description": "Official cause of death." },
+      { "id": "two_fer", "name": "Two-Fer", "points": 30, "color": "green", "description": "Two of your celebs die in the same week (Sunday to Saturday)." },
+      { "id": "quantity_not_quality", "name": "Quantity, not Quality", "points": 30, "color": "amber", "description": "Highest quantity of deaths picked, regardless of age (awarded at season close)." }
+    ]
+  },
+  "celebrities": {},
+  "players": [],
+  "sentinel": []
+}

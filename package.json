@@ -1,0 +1,21 @@
+{
+  "name": "deathpool",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Multi-year Death Pool tracker, 2027 Entry Portal, and automated cloud Sentinel on Cloudflare Workers",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "types": "wrangler types",
+    "test": "vitest run",
+    "db:migrate:local": "wrangler d1 migrations apply deathpool-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply deathpool-db --remote"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0"
+  }
+}

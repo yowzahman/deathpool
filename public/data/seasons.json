@@ -1,0 +1,21 @@
+{
+  "defaultSeason": 2027,
+  "seasons": [
+    {
+      "year": 2027,
+      "label": "2027 Season",
+      "status": "open",
+      "file": "/data/2027.json",
+      "liveApi": true,
+      "summary": "2027 Entry Portal open through Jan 4, 2027 11:59 PM COT"
+    },
+    {
+      "year": 2026,
+      "label": "2026 Archive",
+      "status": "archived",
+      "file": "/data/2026.json",
+      "liveApi": false,
+      "summary": "Imported from deathpool.yowzahdesign.com (snapshot Dec 23, 2026)"
+    }
+  ]
+}
