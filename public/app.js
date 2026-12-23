@@ -25,6 +25,7 @@ const state = {
     isSecret: false,
     password: "",
   },
+  draftsBySeason: new Map(),
   countdownTimer: null,
 };
 
@@ -337,11 +338,23 @@ async function loadSeasonsIndex() {
 }
 
 async function loadSeason(year) {
+  syncDraftInputsFromDom();
+  if (state.seasonData && (state.draft.playerName || state.draft.picks.length > 0 || state.draft.password || state.draft.loadedFromCloud)) {
+    state.draftsBySeason.set(state.currentYear, {
+      ...state.draft,
+      picks: [...state.draft.picks],
+    });
+  }
   const data = await fetchJsonWithFallback(`/api/season/${year}`, `/data/${year}.json`);
   state.currentYear = year;
   state.seasonData = data;
   state.allSeasonsCache.set(year, data);
-  loadDraftFromStorage(year);
+  const inMemory = state.draftsBySeason.get(year);
+  if (inMemory) {
+    state.draft = { ...inMemory, picks: [...inMemory.picks] };
+  } else {
+    loadDraftFromStorage(year);
+  }
   return data;
 }
 
@@ -1460,6 +1473,13 @@ function saveDraftToStorage(year) {
   }
 }
 
+function syncDraftInputsFromDom() {
+  const nameEl = document.getElementById("entry-player-name");
+  const pwEl = document.getElementById("entry-optional-password");
+  if (nameEl) state.draft.playerName = nameEl.value;
+  if (pwEl) state.draft.password = pwEl.value;
+}
+
 async function resumeSavedDraft({ season, playerName = "", password = "" }) {
   const res = await fetch("/api/entries/resume", {
     method: "POST",
@@ -1659,6 +1679,7 @@ function renderEntryPortal() {
               />
               <button type="button" class="btn btn-secondary" id="toggle-entry-pw" aria-pressed="false" aria-label="Show optional password">Show</button>
             </div>
+            <div id="entry-pw-status" style="margin-top:0.45rem;font-size:0.82rem;line-height:1.4"></div>
             <span id="entry-pw-help" class="form-hint">
               <strong>Optional:</strong> Only needed if you want to keep your list secret from other players until rosters lock on <strong>Jan 4, ${esc(s.season)}</strong>. Leave blank if you don't mind others seeing your picks (and want to come back later without a password).
             </span>
@@ -1671,7 +1692,7 @@ function renderEntryPortal() {
                 id="celeb-lookup-input"
                 type="search"
                 class="dp-input"
-                placeholder="Type a celebrity name (e.g. Dick Van Dyke, Mel Brooks)…"
+                placeholder="Type any name or last name (e.g. Giuliani, Van Dyke, Mel Brooks)…"
                 autocomplete="off"
                 spellcheck="false"
                 enterkeyhint="search"
@@ -1771,11 +1792,52 @@ function renderEntryPortal() {
   updateCountdownDisplay(s.entryDeadline);
   state.countdownTimer = setInterval(() => updateCountdownDisplay(s.entryDeadline), 1000);
 
-  // Wire Optional Password show/hide & memory
+  // Wire Optional Password show/hide, live privacy status, and memory (captures both typing and autofill)
   const entryPwInput = container.querySelector("#entry-optional-password");
   const entryPwToggle = container.querySelector("#toggle-entry-pw");
-  entryPwInput.addEventListener("input", (e) => {
-    state.draft.password = e.target.value;
+  const entryPwStatus = container.querySelector("#entry-pw-status");
+  const savePartialBtn = container.querySelector("#save-partial-btn");
+
+  function refreshPrivacyStatus() {
+    const pwVal = (entryPwInput.value || "").trim();
+    state.draft.password = entryPwInput.value;
+    const willBeSecret = state.draft.isSecret || pwVal.length >= 3;
+    if (savePartialBtn && !savePartialBtn.disabled) {
+      savePartialBtn.textContent = willBeSecret
+        ? loadedFromCloud
+          ? `🔒 Save Secret Progress (${count} / ${required})`
+          : `🔒 Save Secret Partial List (${count} / ${required}) & Come Back Later`
+        : loadedFromCloud
+          ? `💾 Save Progress (${count} / ${required})`
+          : `💾 Save Partial List (${count} / ${required}) & Come Back Later`;
+    }
+    if (!entryPwStatus) return;
+    if (state.draft.isSecret) {
+      entryPwStatus.innerHTML = `<span style="color:#6ee7b7">🔒 <strong>Hidden on Rosters</strong> — password-protected until Jan 4, ${esc(s.season)}.</span>`;
+    } else if (pwVal.length >= 3) {
+      entryPwStatus.innerHTML = `<span style="color:#fde68a">⚠️ <strong>Password entered (not saved yet):</strong> click <strong>${loadedFromCloud ? "Save Secret Progress" : "Save Secret Partial List"}</strong> to hide your list on Rosters.</span>${
+        loadedFromCloud && count > 0
+          ? ` <button type="button" class="btn btn-amber btn-sm" id="quick-hide-now-btn" style="margin-inline-start:0.4rem;padding:0.2rem 0.55rem">🔒 Save &amp; Hide Now</button>`
+          : ""
+      }`;
+      entryPwStatus.querySelector("#quick-hide-now-btn")?.addEventListener("click", () => {
+        savePartialBtn?.click();
+      });
+    } else if (pwVal.length > 0) {
+      entryPwStatus.innerHTML = `<span style="color:#fca5a5">⚠️ Password must be at least 3 characters (or leave blank).</span>`;
+    } else {
+      entryPwStatus.innerHTML = `<span style="color:var(--text-muted)">👁️ No password set — picks will be visible on Rosters. Add a password above &amp; save to hide them until Jan 4.</span>`;
+    }
+  }
+
+  refreshPrivacyStatus();
+  entryPwInput.addEventListener("input", () => {
+    refreshPrivacyStatus();
+    saveDraftToStorage(s.season);
+  });
+  entryPwInput.addEventListener("change", () => {
+    refreshPrivacyStatus();
+    saveDraftToStorage(s.season);
   });
   entryPwToggle.addEventListener("click", () => {
     const showing = entryPwInput.type === "text";
@@ -1788,6 +1850,7 @@ function renderEntryPortal() {
   if (loadedFromCloud) {
     container.querySelector("#unlink-draft-btn")?.addEventListener("click", () => {
       state.draft = { playerName: "", picks: [], loadedFromCloud: false, isComplete: false, isSecret: false, password: "" };
+      state.draftsBySeason.delete(s.season);
       localStorage.removeItem(DRAFT_STORAGE_KEY + s.season);
       renderEntryPortal();
       showToast("Cleared form. Select any team name or start a new team below.");
@@ -1955,6 +2018,7 @@ function renderEntryPortal() {
   // Remove pick buttons
   container.querySelectorAll("[data-remove-pick]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      syncDraftInputsFromDom();
       const idx = Number(btn.dataset.removePick);
       state.draft.picks.splice(idx, 1);
       saveDraftToStorage(s.season);
@@ -1963,6 +2027,7 @@ function renderEntryPortal() {
   });
 
   container.querySelector("#clear-draft-btn")?.addEventListener("click", () => {
+    syncDraftInputsFromDom();
     openDialog({
       title: "Clear Draft Roster?",
       bodyHtml: `<p>Remove all ${state.draft.picks.length} picks currently in your draft editor?</p>`,
@@ -2032,8 +2097,7 @@ function renderEntryPortal() {
         return;
       }
       const keepPicks = [...state.draft.picks];
-      await loadSeason(s.season);
-      state.draft = {
+      const nextDraft = {
         playerName,
         picks: keepPicks,
         loadedFromCloud: true,
@@ -2041,6 +2105,11 @@ function renderEntryPortal() {
         isSecret: Boolean(data.isSecret),
         password: optPassword,
       };
+      state.draft = nextDraft;
+      state.draftsBySeason.set(s.season, { ...nextDraft, picks: [...keepPicks] });
+      await loadSeason(s.season);
+      state.draft = { ...nextDraft, picks: [...keepPicks] };
+      state.draftsBySeason.set(s.season, { ...nextDraft, picks: [...keepPicks] });
       saveDraftToStorage(s.season);
       renderAll();
       showSavedDialog({
@@ -2142,8 +2211,7 @@ function renderEntryPortal() {
             }
             dlg.close("submitted");
             const keepPicks = [...state.draft.picks];
-            await loadSeason(s.season);
-            state.draft = {
+            const nextDraft = {
               playerName,
               picks: keepPicks,
               loadedFromCloud: true,
@@ -2151,6 +2219,11 @@ function renderEntryPortal() {
               isSecret: Boolean(data.isSecret),
               password: optPassword,
             };
+            state.draft = nextDraft;
+            state.draftsBySeason.set(s.season, { ...nextDraft, picks: [...keepPicks] });
+            await loadSeason(s.season);
+            state.draft = { ...nextDraft, picks: [...keepPicks] };
+            state.draftsBySeason.set(s.season, { ...nextDraft, picks: [...keepPicks] });
             saveDraftToStorage(s.season);
             renderAll();
             showSavedDialog({
@@ -2173,6 +2246,7 @@ function renderEntryPortal() {
 }
 
 function addPickToDraft(pick) {
+  syncDraftInputsFromDom();
   const required = state.seasonData?.picksPerPlayer || 20;
   if (state.draft.picks.length >= required) {
     showToast(`Your roster already has ${required} picks!`, true);
