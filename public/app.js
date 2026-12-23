@@ -1757,10 +1757,10 @@ function renderEntryPortal() {
 
         <div style="margin-top:1.15rem;display:flex;flex-direction:column;gap:0.6rem">
           <button type="button" class="btn btn-amber" id="save-partial-btn">
-            💾 ${activeCode ? `Save Progress (${count} / ${required})` : `Save Partial List (${count} / ${required}) & Come Back Later`}
+            💾 ${loadedFromCloud ? `Save Progress (${count} / ${required})` : `Save Partial List (${count} / ${required}) & Come Back Later`}
           </button>
           <button type="button" class="btn btn-primary" id="submit-roster-btn">
-            ✓ ${activeCode && state.draft.isComplete ? `Update Completed ${required}-Pick Roster` : `Submit Complete ${required}-Pick Roster for ${esc(s.season)}`}
+            ✓ ${loadedFromCloud && state.draft.isComplete ? `Update Completed ${required}-Pick Roster` : `Submit Complete ${required}-Pick Roster for ${esc(s.season)}`}
           </button>
           <span class="form-hint" style="text-align:center">You can save with as few as 1 pick and come back anytime until Jan 4, ${esc(s.season)} 11:59 PM COT.</span>
         </div>
