@@ -1520,7 +1520,7 @@ function renderAutoSaveStatusEl() {
     return;
   }
   if (as.status === "needs-name") {
-    el.innerHTML = `<div class="success-banner" style="margin:0;background:rgba(245,158,11,0.12);border-color:rgba(251,191,36,0.45);color:#fef3c7">⚠️ Enter your <strong>Player / Team Name</strong> on the left to save your ${count} pick${count === 1 ? "" : "s"}.</div>`;
+    el.innerHTML = `<div class="success-banner" style="margin:0;background:rgba(245,158,11,0.12);border-color:rgba(251,191,36,0.45);color:#fef3c7">⚠️ Enter your <strong>Player Name</strong> on the left to save your ${count} pick${count === 1 ? "" : "s"}.</div>`;
     return;
   }
   if (as.status === "saved" || (state.draft.loadedFromCloud && count > 0)) {
@@ -1843,7 +1843,7 @@ function renderEntryPortal() {
           </div>
 
           <div class="control-group" style="margin-bottom:1rem">
-            <label for="entry-player-name">Your Player / Team Name <span aria-hidden="true">*</span></label>
+            <label for="entry-player-name">Player Name <span aria-hidden="true">*</span></label>
             <input
               id="entry-player-name"
               name="playerName"
