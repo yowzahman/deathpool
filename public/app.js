@@ -1506,12 +1506,12 @@ function renderAutoSaveStatusEl() {
   const as = state.autoSave;
 
   if (as.status === "saving") {
-    el.innerHTML = `<div class="success-banner" style="margin:0;background:rgba(245,158,11,0.12);border-color:rgba(251,191,36,0.45);color:#fef3c7">☁️ Saving changes automatically…</div>`;
+    el.innerHTML = `<div class="success-banner" style="margin:0;background:rgba(245,158,11,0.12);border-color:rgba(251,191,36,0.45);color:#fef3c7">☁️ Saving…</div>`;
     return;
   }
   if (as.status === "error") {
     el.innerHTML = `<div class="error-banner" style="margin:0;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.5rem">
-      <span>${esc(as.message || "Could not auto-save changes.")}</span>
+      <span>${esc(as.message || "Could not save changes.")}</span>
       <button type="button" class="btn btn-secondary btn-sm" id="retry-autosave-btn">Retry Save</button>
     </div>`;
     el.querySelector("#retry-autosave-btn")?.addEventListener("click", () => {
@@ -1520,7 +1520,7 @@ function renderAutoSaveStatusEl() {
     return;
   }
   if (as.status === "needs-name") {
-    el.innerHTML = `<div class="success-banner" style="margin:0;background:rgba(245,158,11,0.12);border-color:rgba(251,191,36,0.45);color:#fef3c7">⚠️ Enter your <strong>Player / Team Name</strong> on the left to auto-save your ${count} pick${count === 1 ? "" : "s"} to the cloud.</div>`;
+    el.innerHTML = `<div class="success-banner" style="margin:0;background:rgba(245,158,11,0.12);border-color:rgba(251,191,36,0.45);color:#fef3c7">⚠️ Enter your <strong>Player / Team Name</strong> on the left to save your ${count} pick${count === 1 ? "" : "s"}.</div>`;
     return;
   }
   if (as.status === "saved" || (state.draft.loadedFromCloud && count > 0)) {
@@ -1528,13 +1528,13 @@ function renderAutoSaveStatusEl() {
     el.innerHTML = `<div class="success-banner" style="margin:0">
       ✓ ${
         isFull
-          ? `<strong>Complete ${required}/${required} roster saved automatically</strong>`
-          : `<strong>Progress saved automatically (${count} / ${required} picks)</strong>`
+          ? `<strong>Complete ${required}/${required} roster saved</strong>`
+          : `<strong>Saved (${count} / ${required} picks)</strong>`
       } · ${state.draft.isSecret ? "🔒 Secret until Jan 4" : "👁️ Visible on Rosters"}
     </div>`;
     return;
   }
-  el.innerHTML = `<div class="form-hint" style="text-align:center;padding:0.5rem 0">☁️ Auto-save enabled — every pick you add or remove saves automatically.</div>`;
+  el.innerHTML = "";
 }
 
 function scheduleAutoSave(season, delayMs = 650) {
@@ -1781,7 +1781,7 @@ function renderEntryPortal() {
           Entries close and all rosters lock on <strong>Jan 4, ${esc(s.season)} at 11:59 PM COT</strong>.
         </p>
         <div class="success-banner" style="margin:0.85rem 0 0;background:rgba(245,158,11,0.12);border-color:rgba(251,191,36,0.45);color:#fef3c7">
-          <strong>Auto-saves every change:</strong> You don't need all ${required} picks today, and there's no Save button to click! Every pick you add or remove is <strong>saved automatically</strong>. Come back anytime before Jan 4—just select your team name below to continue. Want to keep your picks hidden from others until Jan 4? Just add an <strong>optional password</strong> below.
+          <strong>Start now, finish later:</strong> You don't need all ${required} picks today! You can save a <strong>partial list (1–${required - 1} picks)</strong> at any time and come back later—just select your team name below to add or swap picks until rosters lock on Jan 4. Want to keep your picks hidden from others until Jan 4? Just add an <strong>optional password</strong> below.
         </div>
       </div>
       <div class="countdown-box">
@@ -1980,7 +1980,7 @@ function renderEntryPortal() {
         </ol>
 
         <div style="margin-top:1rem;text-align:center">
-          <span class="form-hint">All changes save automatically. Come back anytime until Jan 4, ${esc(s.season)} 11:59 PM COT — once you reach ${required} picks, your roster is automatically marked complete!</span>
+          <span class="form-hint">Come back anytime until Jan 4, ${esc(s.season)} 11:59 PM COT — once you reach ${required} picks, your roster is marked complete.</span>
         </div>
       </div>
     </div>
