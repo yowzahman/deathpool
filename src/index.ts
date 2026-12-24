@@ -1,4 +1,13 @@
-import { calculateAgeOnDate, computeStandings, type CelebrityRecord, type PlayerPick, type SeasonData } from "./scoring";
+import {
+  calculateAgeOnDate,
+  computeSeasonSummary,
+  computeStandings,
+  isSeasonEnded,
+  isSeasonFinalized,
+  type CelebrityRecord,
+  type PlayerPick,
+  type SeasonData,
+} from "./scoring";
 import { runSentinelScan } from "./sentinel";
 import { searchCelebrities } from "./wikidata";
 
@@ -389,6 +398,13 @@ async function buildLiveSeasonPayload(
         : effectivelyLocked
           ? "active"
           : settings.status;
+  const seasonEnded = isSeasonEnded({ eligibleEnd: settings.eligible_end });
+  const seasonFinalized = isSeasonFinalized({
+    seasonFinalized: false,
+    status: resolvedStatus,
+    entriesLocked: effectivelyLocked,
+    eligibleEnd: settings.eligible_end,
+  });
 
   const payload: Record<string, unknown> = {
     ...base,
@@ -396,6 +412,8 @@ async function buildLiveSeasonPayload(
     status: resolvedStatus,
     entriesLocked: effectivelyLocked,
     entriesLockedManual: Boolean(settings.entries_locked),
+    seasonEnded,
+    seasonFinalized,
     staticRosters,
     deadlinePassed,
     entryDeadline: settings.entry_deadline_iso,
@@ -461,10 +479,19 @@ export default {
                 : locked
                   ? "active"
                   : st.status;
+          const seasonEnded = isSeasonEnded({ eligibleEnd: st.eligible_end });
+          const seasonFinalized = isSeasonFinalized({
+            seasonFinalized: false,
+            status: resolvedStatus,
+            entriesLocked: locked,
+            eligibleEnd: st.eligible_end,
+          });
           return {
             ...s,
             status: resolvedStatus,
             entriesLocked: locked,
+            seasonEnded,
+            seasonFinalized,
             entryDeadline: st.entry_deadline_iso,
           };
         });
@@ -1106,6 +1133,7 @@ export default {
           const full = await buildLiveSeasonPayload(request, env, year, true);
           if (!full) return json({ error: `Season ${year} not found` }, 404);
           const standings = computeStandings(full as unknown as SeasonData);
+          const summary = computeSeasonSummary(full as unknown as SeasonData, standings);
           const archiveSnapshot = {
             season: full.season,
             title: full.title,
@@ -1119,7 +1147,13 @@ export default {
             eligibleStart: full.eligibleStart,
             eligibleEnd: full.eligibleEnd,
             picksPerPlayer: full.picksPerPlayer,
-            seasonFinalized: full.status === "archived",
+            seasonFinalized: summary.isFinalized,
+            winners: summary.champions,
+            endOfSeasonBonuses: {
+              quantityNotQuality: summary.quantityNotQuality,
+              lastBlood: summary.lastBlood,
+              firstBlood: summary.firstBlood,
+            },
             rules: full.rules,
             celebrities: full.celebrities,
             players: (full.players as Array<Record<string, unknown>>).map((p) => ({
@@ -1131,6 +1165,9 @@ export default {
               rank: s.rank,
               name: s.name,
               deaths: s.deaths,
+              basePoints: s.basePoints,
+              bonusPoints: s.bonusPoints,
+              bonuses: s.bonuses,
               score: s.score,
             })),
           };

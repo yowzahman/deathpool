@@ -86,11 +86,24 @@ function isEligibleDeath(dateStr, start, end) {
   return d >= start && d <= end;
 }
 
+function isSeasonEnded(season) {
+  if (!season?.eligibleEnd) return false;
+  const endMs = Date.parse(`${String(season.eligibleEnd).slice(0, 10)}T23:59:59-05:00`);
+  return Number.isFinite(endMs) && Date.now() > endMs;
+}
+
+function isSeasonFinalized(season) {
+  if (!season) return false;
+  if (season.seasonFinalized === true || season.status === "archived") return true;
+  return Boolean(season.entriesLocked && isSeasonEnded(season));
+}
+
 // Client-side scoring engine matching src/scoring.ts 1:1
 function computeStandings(season) {
   const celebs = season.celebrities || {};
   const start = season.eligibleStart || `${season.season}-01-05`;
   const end = season.eligibleEnd || `${season.season}-12-31`;
+  const finalized = isSeasonFinalized(season);
 
   const drafted = new Set();
   for (const p of season.players || []) {
@@ -167,22 +180,23 @@ function computeStandings(season) {
     return { rank: 0, name: player.name, sealed: Boolean(player.sealed), submittedAt: player.submittedAt, deaths, basePoints, bonusPoints: 0, score: 0, bonuses, scoredPicks, _firstDeathDate: firstDeathDate };
   });
 
-  if (rows.length > 1 && rows.every((r) => r.deaths >= 1)) {
+  const activeRows = rows.filter((r) => r.scoredPicks.length > 0);
+  if (activeRows.length > 1 && activeRows.every((r) => r.deaths >= 1)) {
     let latest = null;
-    for (const r of rows) {
+    for (const r of activeRows) {
       if (r._firstDeathDate && (!latest || r._firstDeathDate > latest)) latest = r._firstDeathDate;
     }
     if (latest) {
-      for (const r of rows) {
+      for (const r of activeRows) {
         if (r._firstDeathDate === latest) r.bonuses.push({ type: "last_blood", label: "Last Blood", points: 20 });
       }
     }
   }
 
-  if (season.seasonFinalized && rows.length > 0) {
-    const maxDeaths = Math.max(...rows.map((r) => r.deaths));
+  if (finalized && activeRows.length > 0) {
+    const maxDeaths = Math.max(...activeRows.map((r) => r.deaths));
     if (maxDeaths > 0) {
-      for (const r of rows) {
+      for (const r of activeRows) {
         if (r.deaths === maxDeaths) r.bonuses.push({ type: "quantity_not_quality", label: "Quantity, not Quality", points: 30 });
       }
     }
@@ -195,8 +209,78 @@ function computeStandings(season) {
   }
 
   rows.sort((a, b) => b.score - a.score || b.deaths - a.deaths || a.name.localeCompare(b.name));
-  rows.forEach((r, i) => (r.rank = i + 1));
+  rows.forEach((r, i) => {
+    if (i > 0 && r.score === rows[i - 1].score) {
+      r.rank = rows[i - 1].rank;
+    } else {
+      r.rank = i + 1;
+    }
+  });
   return rows;
+}
+
+function computeSeasonSummary(season, standingsInput) {
+  const standings = standingsInput || computeStandings(season);
+  const seasonEnded = isSeasonEnded(season);
+  const finalized = isSeasonFinalized(season);
+
+  const activeRows = standings.filter((r) => r.scoredPicks.length > 0);
+  const maxDeaths = activeRows.length > 0 ? Math.max(...activeRows.map((r) => r.deaths)) : 0;
+  const qnqLeaders = maxDeaths > 0 ? activeRows.filter((r) => r.deaths === maxDeaths).map((r) => r.name) : [];
+
+  const firstBloodRecipients = standings
+    .filter((r) => r.bonuses.some((b) => b.type === "first_blood"))
+    .map((r) => r.name);
+  let earliestDate = null;
+  for (const r of standings) {
+    for (const pk of r.scoredPicks) {
+      if (pk.deceased && pk.deathDate && (!earliestDate || pk.deathDate < earliestDate)) {
+        earliestDate = pk.deathDate;
+      }
+    }
+  }
+
+  const lastBloodRecipients = standings
+    .filter((r) => r.bonuses.some((b) => b.type === "last_blood"))
+    .map((r) => r.name);
+  const zeroDeathPlayers = activeRows.filter((r) => r.deaths === 0).map((r) => r.name);
+
+  const champions =
+    finalized && standings.length > 0 && standings[0].score > 0
+      ? standings
+          .filter((r) => r.rank === 1)
+          .map((r) => ({
+            name: r.name,
+            score: r.score,
+            deaths: r.deaths,
+            basePoints: r.basePoints,
+            bonusPoints: r.bonusPoints,
+          }))
+      : [];
+
+  return {
+    isFinalized: finalized,
+    seasonEnded,
+    champions,
+    quantityNotQuality: {
+      points: 30,
+      awarded: finalized && maxDeaths > 0,
+      maxDeaths,
+      leaders: qnqLeaders,
+    },
+    lastBlood: {
+      points: 20,
+      awarded: lastBloodRecipients.length > 0,
+      recipients: lastBloodRecipients,
+      zeroDeathPlayers,
+    },
+    firstBlood: {
+      points: 10,
+      awarded: firstBloodRecipients.length > 0,
+      recipients: firstBloodRecipients,
+      date: earliestDate,
+    },
+  };
 }
 
 function computeAnalytics(season) {
@@ -413,11 +497,13 @@ function renderSeasonHeader() {
     const tag =
       item.status === "archived"
         ? "Archive"
-        : item.status === "in_progress"
-          ? "Active"
-          : item.entriesLocked
-            ? "Live"
-            : "Open";
+        : item.seasonFinalized
+          ? "Final"
+          : item.status === "in_progress"
+            ? "Active"
+            : item.entriesLocked
+              ? "Live"
+              : "Open";
     btn.innerHTML = `${esc(item.year)}<span class="pill-tag">${esc(tag)}</span>`;
     btn.addEventListener("click", async () => {
       state.isAdminRoute = false;
@@ -433,21 +519,26 @@ function renderSeasonHeader() {
     pillsWrap.appendChild(btn);
   }
 
-  // Context banner for archived OR still-running prior seasons (e.g. 2026 through Dec 31)
+  // Context banner for archived, finalized/complete, or still-running prior seasons
   const banner = document.getElementById("archive-banner");
   const isArchived = !state.isAdminRoute && s?.status === "archived";
-  const isInProgressPrior = !state.isAdminRoute && s?.status === "in_progress";
-  banner.hidden = !(isArchived || isInProgressPrior);
+  const isFinalizedLive = !state.isAdminRoute && !isArchived && isSeasonFinalized(s);
+  const isInProgressPrior = !state.isAdminRoute && !isFinalizedLive && s?.status === "in_progress";
+  banner.hidden = !(isArchived || isFinalizedLive || isInProgressPrior);
   const pillEl = banner.querySelector(".archive-pill");
-  if (isInProgressPrior) {
+  if (isFinalizedLive) {
+    if (pillEl) pillEl.textContent = `${s.season} SEASON COMPLETE`;
+    document.getElementById("archive-banner-text").textContent =
+      `Death Pool ${s.season} has concluded — end-of-season bonuses (including Quantity, not Quality +30) are tallied and the official winner is declared below.`;
+  } else if (isInProgressPrior) {
     if (pillEl) pillEl.textContent = `${s.season} SEASON IN PROGRESS`;
     document.getElementById("archive-banner-text").textContent =
-      `Death Pool ${s.season} is live through Dec 31, ${s.season} — deaths & Grim News Feed update automatically until final archive lock on Dec 31.`;
+      `Death Pool ${s.season} is live through Dec 31, ${s.season} — deaths & Grim News Feed update automatically; end-of-season bonuses tally automatically at season close.`;
   } else if (isArchived) {
     const snap = s.snapshotDate ? ` · Snapshot ${s.snapshotDate}` : "";
     if (pillEl) pillEl.textContent = "ARCHIVED SEASON";
     document.getElementById("archive-banner-text").textContent =
-      `Viewing permanently archived ${s.season} Death Pool records${snap}.`;
+      `Viewing permanently finalized ${s.season} Death Pool records${snap} — all end-of-season bonuses included.`;
   }
 
   // Show/hide Entry Portal tab whenever an open pre-season exists (so clicking it from 2026 jumps straight to 2027)
@@ -475,6 +566,18 @@ function renderMarquee() {
   const track = document.getElementById("marquee-track");
   const s = state.seasonData;
   const items = [];
+
+  if (s && isSeasonFinalized(s) && (s.players || []).length > 0 && !s.picksSealed) {
+    const standings = computeStandings(s);
+    const summary = computeSeasonSummary(s, standings);
+    if (summary.champions.length > 0) {
+      const names = summary.champions.map((c) => c.name).join(" & ");
+      const label = summary.champions.length > 1 ? "CO-CHAMPIONS" : "OFFICIAL CHAMPION";
+      items.push(
+        `🏆 ${s.season} ${label}: ${names} (${summary.champions[0].score} PTS · ${summary.champions[0].deaths} Deaths) — End-of-season bonuses tallied!`
+      );
+    }
+  }
 
   for (const ev of (s?.sentinel || []).slice(0, 8)) {
     const prefix = ev.type === "death" ? "💀" : "⚡";
@@ -624,13 +727,129 @@ function renderLeaderboard() {
     return;
   }
 
+  const summary = computeSeasonSummary(s, standings);
   const top3 = standings.slice(0, 3);
-  const rankLabels = ["🥇 1st Place", "🥈 2nd Place", "🥉 3rd Place"];
+  const isFinal = summary.isFinalized;
+
+  function formatPodiumLabel(row, idx) {
+    if (isFinal && row.rank === 1) {
+      return summary.champions.length > 1 ? "🏆 Co-Champion" : "🏆 Champion";
+    }
+    if (row.rank === 1) return "🥇 1st Place";
+    if (row.rank === 2) return "🥈 2nd Place";
+    if (row.rank === 3) return "🥉 3rd Place";
+    return `#${row.rank || idx + 1}`;
+  }
+
+  const championBannerHtml =
+    isFinal && summary.champions.length > 0
+      ? `
+        <section class="champion-banner" aria-label="${esc(s.season)} Official Winner">
+          <div>
+            <div class="champion-banner-kicker">
+              🏆 ${esc(s.season)} OFFICIAL ${summary.champions.length > 1 ? "CO-CHAMPIONS" : "CHAMPION"}
+            </div>
+            <div class="champion-banner-name">${esc(summary.champions.map((c) => c.name).join(" & "))}</div>
+            <div class="champion-banner-note">
+              Season complete — all end-of-season bonuses (including <strong>Quantity, not Quality +30</strong>) have been tallied and added to final totals.
+            </div>
+          </div>
+          <div class="champion-banner-score">
+            <span class="champion-banner-pts">${summary.champions[0].score} <span style="font-size:0.95rem;color:var(--text-muted)">PTS</span></span>
+            <span class="champion-banner-sub">
+              Base ${summary.champions[0].basePoints} + Bonuses +${summary.champions[0].bonusPoints} · 💀 ${summary.champions[0].deaths} Death${summary.champions[0].deaths === 1 ? "" : "s"}
+            </span>
+          </div>
+        </section>`
+      : "";
+
+  const qnq = summary.quantityNotQuality;
+  const lb = summary.lastBlood;
+  const fb = summary.firstBlood;
+
+  const qnqBadge = qnq.awarded
+    ? `<span class="eos-badge eos-badge-awarded">✓ Included in Final Totals</span>`
+    : isFinal
+      ? `<span class="eos-badge eos-badge-none">Not Awarded</span>`
+      : `<span class="eos-badge eos-badge-pending">⏳ Tallied Dec 31</span>`;
+
+  const qnqText = qnq.awarded
+    ? `Awarded to <strong>${esc(qnq.leaders.join(" & "))}</strong> (${qnq.maxDeaths} death${qnq.maxDeaths === 1 ? "" : "s"}).`
+    : isFinal
+      ? `No deaths recorded during the ${esc(s.season)} season.`
+      : qnq.leaders.length > 0
+        ? `Currently leading: <strong>${esc(qnq.leaders.join(" & "))}</strong> (${qnq.maxDeaths} death${qnq.maxDeaths === 1 ? "" : "s"}) — automatically added at season close on Dec 31, ${esc(s.season)}.`
+        : `No deaths yet — awarded at season close on Dec 31, ${esc(s.season)} to whoever has the most deaths.`;
+
+  const lbBadge = lb.awarded
+    ? `<span class="eos-badge eos-badge-awarded">✓ Included in Totals</span>`
+    : isFinal
+      ? `<span class="eos-badge eos-badge-none">Not Qualified</span>`
+      : `<span class="eos-badge eos-badge-pending">⏳ Pending</span>`;
+
+  const lbText = lb.awarded
+    ? `Awarded to <strong>${esc(lb.recipients.join(" & "))}</strong> (last player to get their first death).`
+    : isFinal
+      ? `Not awarded — ${esc(lb.zeroDeathPlayers.join(", "))} finished with 0 deaths (requires every player to have ≥1 death).`
+      : lb.zeroDeathPlayers.length > 0
+        ? `Waiting on <strong>${esc(lb.zeroDeathPlayers.join(", "))}</strong> (0 deaths) — awarded once every player has ≥1 death.`
+        : `Requires at least 2 players with ≥1 death.`;
+
+  const fbBadge = fb.awarded
+    ? `<span class="eos-badge eos-badge-awarded">✓ Included in Totals</span>`
+    : isFinal
+      ? `<span class="eos-badge eos-badge-none">Not Awarded</span>`
+      : `<span class="eos-badge eos-badge-pending">⏳ Pending</span>`;
+
+  const fbText = fb.awarded
+    ? `Awarded to <strong>${esc(fb.recipients.join(", "))}</strong>${fb.date ? ` (${esc(fb.date)})` : ""}.`
+    : `No deaths recorded yet for ${esc(s.season)}.`;
+
+  const eosBonusCardHtml = `
+    <section class="eos-bonus-card" aria-label="Season and End-of-Season Bonus Tally">
+      <div class="eos-bonus-head">
+        <h3>${isFinal ? `⚖️ ${esc(s.season)} Final Pool &amp; End-of-Season Bonuses` : `⚖️ ${esc(s.season)} Pool &amp; End-of-Season Bonus Tracker`}</h3>
+        <span class="stat-row-sub">${
+          isFinal
+            ? "All qualifying bonuses are tallied into the scores below"
+            : `End-of-season bonuses tally automatically after Dec 31, ${esc(s.season)} 11:59 PM COT`
+        }</span>
+      </div>
+      <div class="eos-bonus-grid">
+        <div class="eos-bonus-item${qnq.awarded ? " is-awarded" : ""}">
+          <div class="eos-bonus-top">
+            <span class="eos-bonus-title">Quantity, not Quality</span>
+            <span class="eos-bonus-pts">+30 pts</span>
+          </div>
+          ${qnqBadge}
+          <div class="eos-bonus-status">${qnqText}</div>
+        </div>
+        <div class="eos-bonus-item${lb.awarded ? " is-awarded" : ""}">
+          <div class="eos-bonus-top">
+            <span class="eos-bonus-title">Last Blood</span>
+            <span class="eos-bonus-pts">+20 pts</span>
+          </div>
+          ${lbBadge}
+          <div class="eos-bonus-status">${lbText}</div>
+        </div>
+        <div class="eos-bonus-item${fb.awarded ? " is-awarded" : ""}">
+          <div class="eos-bonus-top">
+            <span class="eos-bonus-title">First Blood</span>
+            <span class="eos-bonus-pts">+10 pts</span>
+          </div>
+          ${fbBadge}
+          <div class="eos-bonus-status">${fbText}</div>
+        </div>
+      </div>
+    </section>
+  `;
 
   container.innerHTML = `
+    ${championBannerHtml}
+
     <div class="section-header">
       <div>
-        <h2 class="section-title">${esc(s.season)} Live Standings</h2>
+        <h2 class="section-title">${esc(s.season)} ${isFinal ? "Final Standings" : "Live Standings"}</h2>
         <p class="section-subtitle">Click any player to inspect their full scored breakdown and bonuses.</p>
       </div>
       <div style="font-family:var(--font-mono);font-size:0.8rem;color:var(--text-muted)">
@@ -642,9 +861,9 @@ function renderLeaderboard() {
       ${top3
         .map(
           (row, idx) => `
-        <button type="button" class="podium-card podium-${idx + 1}" data-inspect-player="${esc(row.name)}">
+        <button type="button" class="podium-card podium-${Math.min(3, row.rank)}" data-inspect-player="${esc(row.name)}">
           <div class="podium-top">
-            <span class="podium-rank">${rankLabels[idx]}</span>
+            <span class="podium-rank">${formatPodiumLabel(row, idx)}</span>
             <span class="podium-deaths">💀 ${row.deaths} Death${row.deaths === 1 ? "" : "s"}</span>
           </div>
           <div class="podium-name">${esc(row.name)}</div>
@@ -654,7 +873,12 @@ function renderLeaderboard() {
           </div>
           ${
             row.bonuses.length > 0
-              ? `<div class="bonus-chip-row">${row.bonuses.map((b) => `<span class="bonus-chip">+${b.points} ${esc(b.label)}</span>`).join("")}</div>`
+              ? `<div class="bonus-chip-row">${row.bonuses
+                  .map(
+                    (b) =>
+                      `<span class="bonus-chip${b.type === "quantity_not_quality" ? " bonus-chip-eos" : ""}">+${b.points} ${esc(b.label)}</span>`
+                  )
+                  .join("")}</div>`
               : `<div class="stat-row-sub">Base points only (${row.basePoints})</div>`
           }
         </button>`
@@ -662,9 +886,11 @@ function renderLeaderboard() {
         .join("")}
     </div>
 
+    ${eosBonusCardHtml}
+
     <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="standings-caption">
       <table class="data-table">
-        <caption id="standings-caption">Full ${esc(s.season)} Standings Table</caption>
+        <caption id="standings-caption">Full ${esc(s.season)} ${isFinal ? "Final " : ""}Standings Table</caption>
         <thead>
           <tr>
             <th>#</th>
@@ -682,10 +908,15 @@ function renderLeaderboard() {
             <tr class="clickable-row" data-inspect-player="${esc(row.name)}">
               <td><span class="rank-badge ${row.rank <= 3 ? `rank-${row.rank}` : ""}">${row.rank}</span></td>
               <td>
-                <strong>${esc(row.name)}</strong>
+                <strong>${esc(row.name)}</strong>${isFinal && row.rank === 1 && row.score > 0 ? ` <span class="bonus-chip bonus-chip-eos">🏆 ${summary.champions.length > 1 ? "Co-Champion" : "Winner"}</span>` : ""}
                 ${
                   row.bonuses.length > 0
-                    ? `<div class="bonus-chip-row" style="margin-top:0.25rem">${row.bonuses.map((b) => `<span class="bonus-chip">+${b.points} ${esc(b.label)}</span>`).join("")}</div>`
+                    ? `<div class="bonus-chip-row" style="margin-top:0.25rem">${row.bonuses
+                        .map(
+                          (b) =>
+                            `<span class="bonus-chip${b.type === "quantity_not_quality" ? " bonus-chip-eos" : ""}">+${b.points} ${esc(b.label)}</span>`
+                        )
+                        .join("")}</div>`
                     : ""
                 }
               </td>
@@ -1301,14 +1532,19 @@ async function renderAllTime() {
 
   for (const s of seasons) {
     const standings = computeStandings(s);
+    const summary = computeSeasonSummary(s, standings);
     if (standings.length > 0) {
+      const topRows = standings.filter((r) => r.rank === 1);
+      const runnerUpRow = standings.find((r) => r.rank > 1);
       champRows.push({
         year: s.season,
         status: s.status,
-        winner: standings[0].name,
-        score: standings[0].score,
-        deaths: standings[0].deaths,
-        runnerUp: standings[1] ? `${standings[1].name} (${standings[1].score})` : "—",
+        isFinalized: summary.isFinalized,
+        isTie: topRows.length > 1,
+        winner: topRows.map((r) => r.name).join(" & "),
+        score: topRows[0].score,
+        deaths: topRows[0].deaths,
+        runnerUp: runnerUpRow ? `${runnerUpRow.name} (${runnerUpRow.score})` : "—",
       });
     }
 
@@ -1321,7 +1557,7 @@ async function renderAllTime() {
       c.deaths += r.deaths;
       c.points += r.score;
       if (r.score > c.bestSeason) c.bestSeason = r.score;
-      if (r.rank === 1 && r.score > 0) c.titles += 1;
+      if (summary.isFinalized && r.rank === 1 && r.score > 0) c.titles += 1;
 
       for (const pk of r.scoredPicks) {
         globalPickFreq.set(pk.canonicalName, (globalPickFreq.get(pk.canonicalName) || 0) + 1);
@@ -1362,7 +1598,11 @@ async function renderAllTime() {
           (ch) => `
         <article class="podium-card podium-1" style="cursor:default">
           <div class="podium-top">
-            <span class="podium-rank">👑 ${esc(ch.year)} ${ch.status === "archived" ? "Champion / Leader" : "Current Leader"}</span>
+            <span class="podium-rank">${
+              ch.isFinalized
+                ? `🏆 ${esc(ch.year)} ${ch.isTie ? "Co-Champions" : "Official Champion"}`
+                : `👑 ${esc(ch.year)} Current Leader`
+            }</span>
             <span class="podium-deaths">💀 ${ch.deaths}</span>
           </div>
           <div class="podium-name">${esc(ch.winner)}</div>
@@ -1370,7 +1610,7 @@ async function renderAllTime() {
             <span class="podium-score">${ch.score}</span>
             <span class="podium-pts-label">PTS</span>
           </div>
-          <div class="stat-row-sub">Runner-up: ${esc(ch.runnerUp)}</div>
+          <div class="stat-row-sub">Runner-up: ${esc(ch.runnerUp)}${ch.isFinalized ? " · Final (incl. bonuses)" : " · In progress"}</div>
         </article>`
         )
         .join("")}
@@ -2513,33 +2753,69 @@ async function renderAdminView() {
       </div>
 
       <!-- 1. Season Lock & Window Settings -->
+      ${(() => {
+        const previewFinalStandings = d.entriesLocked
+          ? computeStandings({ ...d, seasonFinalized: true })
+          : [];
+        const previewFinalSummary = d.entriesLocked
+          ? computeSeasonSummary({ ...d, seasonFinalized: true }, previewFinalStandings)
+          : null;
+        const previewLine =
+          previewFinalSummary && previewFinalStandings.length > 0
+            ? `<p class="form-hint" style="margin:0.4rem 0 0;color:#fde68a">
+                 ${isSeasonFinalized(d) ? "🏆 Finalized tally:" : "🏆 Projected season-close tally:"}
+                 <strong>Quantity, not Quality (+30)</strong> → ${
+                   previewFinalSummary.quantityNotQuality.leaders.length > 0
+                     ? `${esc(previewFinalSummary.quantityNotQuality.leaders.join(" & "))} (${previewFinalSummary.quantityNotQuality.maxDeaths} deaths)`
+                     : "none yet"
+                 } ·
+                 <strong>${previewFinalSummary.champions.length > 1 ? "Co-Champions" : "Winner"}</strong>: ${
+                   previewFinalSummary.champions.length > 0
+                     ? `${esc(previewFinalSummary.champions.map((c) => c.name).join(" & "))} (${previewFinalSummary.champions[0].score} PTS)`
+                     : "TBD"
+                 }
+               </p>`
+            : "";
+
+        return `
       <div class="card card-crimson">
         <div class="admin-toolbar">
           <div>
-            <h3 style="margin:0;font-family:var(--font-display);color:var(--amber-bright)">Season Lock &amp; Visibility (${esc(d.season)})</h3>
+            <h3 style="margin:0;font-family:var(--font-display);color:var(--amber-bright)">Season Lock &amp; Finalization (${esc(d.season)})</h3>
             <p class="form-hint" style="margin:0.25rem 0 0">
               Current state: <strong>${
-                isStaticRosters
-                  ? d.status === "archived"
-                    ? `📦 ARCHIVED (${entries.length} locked rosters, finalized)`
-                    : `🟢 ACTIVE THROUGH DEC 31 (${entries.length} locked rosters, live deaths & Grim News Feed)`
-                  : d.entriesLocked
-                    ? "🔒 LOCKED (Rosters Public, Scoring Live)"
-                    : "✍️ OPEN (Accepting Entries, Password-Protected Picks Sealed)"
+                d.status === "archived"
+                  ? `🏆 FINALIZED &amp; ARCHIVED (${entries.length} rosters · End-of-season bonuses tallied &amp; winner declared)`
+                  : isSeasonFinalized(d)
+                    ? `🏆 SEASON ENDED (${entries.length} rosters · End-of-season bonuses tallied automatically; click Finalize &amp; Archive to freeze)`
+                    : isStaticRosters
+                      ? `🟢 ACTIVE THROUGH DEC 31 (${entries.length} locked rosters, live deaths &amp; Grim News Feed)`
+                      : d.entriesLocked
+                        ? "🔒 LOCKED (Rosters Public, Scoring Live through Dec 31)"
+                        : "✍️ OPEN (Accepting Entries, Password-Protected Picks Sealed)"
               }</strong>
             </p>
+            ${previewLine}
           </div>
-          ${
-            isStaticRosters
-              ? `<button type="button" class="btn ${d.status === "archived" ? "btn-secondary" : "btn-primary"}" id="toggle-archive-btn">
-                   ${d.status === "archived" ? `Re-Activate ${esc(d.season)} Season` : `🔒 Finalize & Archive ${esc(d.season)}`}
-                 </button>`
-              : `<button type="button" class="btn ${d.entriesLocked ? "btn-secondary" : "btn-primary"}" id="toggle-lock-btn">
-                   ${d.entriesLocked ? "Re-Open Entries & Seal Secret Picks" : `🔒 Lock Season & Reveal All ${esc(d.season)} Rosters`}
-                 </button>`
-          }
+          <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+            ${
+              !isStaticRosters && d.status !== "archived"
+                ? `<button type="button" class="btn ${d.entriesLocked ? "btn-secondary" : "btn-primary"}" id="toggle-lock-btn">
+                     ${d.entriesLocked ? "Re-Open Entries & Seal Secret Picks" : `🔒 Lock Season & Reveal All ${esc(d.season)} Rosters`}
+                   </button>`
+                : ""
+            }
+            ${
+              isStaticRosters || d.entriesLocked
+                ? `<button type="button" class="btn ${d.status === "archived" ? "btn-secondary" : "btn-amber"}" id="toggle-archive-btn">
+                     ${d.status === "archived" ? `Re-Activate ${esc(d.season)} Season` : `🏆 Finalize, Tally Bonuses & Archive ${esc(d.season)}`}
+                   </button>`
+                : ""
+            }
+          </div>
         </div>
-      </div>
+      </div>`;
+      })()}
 
       <!-- 2. Confirm Death & Award Bonuses -->
       <div class="card">
@@ -2750,7 +3026,7 @@ async function renderAdminView() {
   const archiveBtn = container.querySelector("#toggle-archive-btn");
   if (archiveBtn) {
     archiveBtn.addEventListener("click", async () => {
-      const nextStatus = d.status === "archived" ? "in_progress" : "archived";
+      const nextStatus = d.status === "archived" ? (isStaticRosters ? "in_progress" : "active") : "archived";
       const r = await fetch("/api/admin/settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -2758,7 +3034,11 @@ async function renderAdminView() {
         body: JSON.stringify({ season: d.season, entriesLocked: true, status: nextStatus }),
       });
       if (r.ok) {
-        showToast(nextStatus === "archived" ? `${d.season} season archived & finalized!` : `${d.season} season re-activated.`);
+        showToast(
+          nextStatus === "archived"
+            ? `${d.season} finalized — end-of-season bonuses tallied & winner declared!`
+            : `${d.season} season re-activated.`
+        );
         await loadSeasonsIndex();
         await loadSeason(d.season);
         renderSeasonHeader();

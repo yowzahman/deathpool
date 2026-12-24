@@ -110,10 +110,56 @@ export function isEligibleDeathDate(dateStr: string | null | undefined, start: s
   return normalized >= start && normalized <= end;
 }
 
+export interface ChampionInfo {
+  name: string;
+  score: number;
+  deaths: number;
+  basePoints: number;
+  bonusPoints: number;
+}
+
+export interface SeasonSummary {
+  isFinalized: boolean;
+  seasonEnded: boolean;
+  champions: ChampionInfo[];
+  quantityNotQuality: {
+    points: number;
+    awarded: boolean;
+    maxDeaths: number;
+    leaders: string[];
+  };
+  lastBlood: {
+    points: number;
+    awarded: boolean;
+    recipients: string[];
+    zeroDeathPlayers: string[];
+  };
+  firstBlood: {
+    points: number;
+    awarded: boolean;
+    recipients: string[];
+    date: string | null;
+  };
+}
+
+export function isSeasonEnded(season: Pick<SeasonData, "eligibleEnd">): boolean {
+  if (!season.eligibleEnd) return false;
+  const endMs = Date.parse(`${season.eligibleEnd.slice(0, 10)}T23:59:59-05:00`);
+  return Number.isFinite(endMs) && Date.now() > endMs;
+}
+
+export function isSeasonFinalized(
+  season: Pick<SeasonData, "seasonFinalized" | "status" | "entriesLocked" | "eligibleEnd">
+): boolean {
+  if (season.seasonFinalized === true || season.status === "archived") return true;
+  return Boolean(season.entriesLocked && isSeasonEnded(season));
+}
+
 export function computeStandings(season: SeasonData): StandingRow[] {
   const celebs = season.celebrities || {};
   const start = season.eligibleStart || `${season.season}-01-05`;
   const end = season.eligibleEnd || `${season.season}-12-31`;
+  const finalized = isSeasonFinalized(season);
 
   // Gather all eligible deceased celebrities actually drafted by at least one player
   const draftedCanonical = new Set<string>();
@@ -246,16 +292,17 @@ export function computeStandings(season: SeasonData): StandingRow[] {
     } as StandingRow & { _firstDeathDate: string | null };
   });
 
-  // Last Blood (+20): only if every player has at least 1 death
-  if (rows.length > 1 && rows.every((r) => r.deaths >= 1)) {
+  // Last Blood (+20): only if every active player has at least 1 death
+  const activeRows = rows.filter((r) => r.scoredPicks.length > 0);
+  if (activeRows.length > 1 && activeRows.every((r) => r.deaths >= 1)) {
     let latestFirst: string | null = null;
-    for (const r of rows as Array<StandingRow & { _firstDeathDate?: string | null }>) {
+    for (const r of activeRows as Array<StandingRow & { _firstDeathDate?: string | null }>) {
       if (r._firstDeathDate && (!latestFirst || r._firstDeathDate > latestFirst)) {
         latestFirst = r._firstDeathDate;
       }
     }
     if (latestFirst) {
-      for (const r of rows as Array<StandingRow & { _firstDeathDate?: string | null }>) {
+      for (const r of activeRows as Array<StandingRow & { _firstDeathDate?: string | null }>) {
         if (r._firstDeathDate === latestFirst) {
           r.bonuses.push({ type: "last_blood", label: "Last Blood", points: 20 });
         }
@@ -263,11 +310,11 @@ export function computeStandings(season: SeasonData): StandingRow[] {
     }
   }
 
-  // Quantity, not Quality (+30): awarded once season is finalized
-  if (season.seasonFinalized && rows.length > 0) {
-    const maxDeaths = Math.max(...rows.map((r) => r.deaths));
+  // Quantity, not Quality (+30): awarded automatically once season ends or is finalized
+  if (finalized && activeRows.length > 0) {
+    const maxDeaths = Math.max(...activeRows.map((r) => r.deaths));
     if (maxDeaths > 0) {
-      for (const r of rows) {
+      for (const r of activeRows) {
         if (r.deaths === maxDeaths) {
           r.bonuses.push({ type: "quantity_not_quality", label: "Quantity, not Quality", points: 30 });
         }
@@ -283,8 +330,76 @@ export function computeStandings(season: SeasonData): StandingRow[] {
 
   rows.sort((a, b) => b.score - a.score || b.deaths - a.deaths || a.name.localeCompare(b.name));
   rows.forEach((r, idx) => {
-    r.rank = idx + 1;
+    if (idx > 0 && r.score === rows[idx - 1].score) {
+      r.rank = rows[idx - 1].rank;
+    } else {
+      r.rank = idx + 1;
+    }
   });
 
   return rows;
+}
+
+export function computeSeasonSummary(season: SeasonData, standingsInput?: StandingRow[]): SeasonSummary {
+  const standings = standingsInput ?? computeStandings(season);
+  const seasonEnded = isSeasonEnded(season);
+  const finalized = isSeasonFinalized(season);
+
+  const activeRows = standings.filter((r) => r.scoredPicks.length > 0);
+  const maxDeaths = activeRows.length > 0 ? Math.max(...activeRows.map((r) => r.deaths)) : 0;
+  const qnqLeaders = maxDeaths > 0 ? activeRows.filter((r) => r.deaths === maxDeaths).map((r) => r.name) : [];
+
+  const firstBloodRecipients = standings
+    .filter((r) => r.bonuses.some((b) => b.type === "first_blood"))
+    .map((r) => r.name);
+  let earliestDate: string | null = null;
+  for (const r of standings) {
+    for (const pk of r.scoredPicks) {
+      if (pk.deceased && pk.deathDate && (!earliestDate || pk.deathDate < earliestDate)) {
+        earliestDate = pk.deathDate;
+      }
+    }
+  }
+
+  const lastBloodRecipients = standings
+    .filter((r) => r.bonuses.some((b) => b.type === "last_blood"))
+    .map((r) => r.name);
+  const zeroDeathPlayers = activeRows.filter((r) => r.deaths === 0).map((r) => r.name);
+
+  const champions: ChampionInfo[] =
+    finalized && standings.length > 0 && standings[0].score > 0
+      ? standings
+          .filter((r) => r.rank === 1)
+          .map((r) => ({
+            name: r.name,
+            score: r.score,
+            deaths: r.deaths,
+            basePoints: r.basePoints,
+            bonusPoints: r.bonusPoints,
+          }))
+      : [];
+
+  return {
+    isFinalized: finalized,
+    seasonEnded,
+    champions,
+    quantityNotQuality: {
+      points: 30,
+      awarded: finalized && maxDeaths > 0,
+      maxDeaths,
+      leaders: qnqLeaders,
+    },
+    lastBlood: {
+      points: 20,
+      awarded: lastBloodRecipients.length > 0,
+      recipients: lastBloodRecipients,
+      zeroDeathPlayers,
+    },
+    firstBlood: {
+      points: 10,
+      awarded: firstBloodRecipients.length > 0,
+      recipients: firstBloodRecipients,
+      date: earliestDate,
+    },
+  };
 }
