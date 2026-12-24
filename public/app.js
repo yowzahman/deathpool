@@ -1835,96 +1835,95 @@ function renderEntryPortal() {
     <div class="entry-layout">
       <!-- Left: Player Name + Optional Secret Password + Wikidata Celebrity Search -->
       <div class="card">
-        <form id="entry-search-form" novalidate>
-          <!-- Honeypot field hidden from assistive tech -->
-          <div class="visually-hidden" aria-hidden="true">
-            <label for="entry-website">Website</label>
-            <input type="text" id="entry-website" name="website" tabindex="-1" autocomplete="off" />
-          </div>
+        <!-- Honeypot field hidden from assistive tech -->
+        <div class="visually-hidden" aria-hidden="true">
+          <label for="entry-website">Website</label>
+          <input type="text" id="entry-website" name="website" tabindex="-1" autocomplete="off" />
+        </div>
 
-          <div class="control-group" style="margin-bottom:1rem">
-            <label for="entry-player-name">Player Name <span aria-hidden="true">*</span></label>
+        <div class="control-group" style="margin-bottom:1rem">
+          <label for="entry-player-name">Player Name <span aria-hidden="true">*</span></label>
+          <input
+            id="entry-player-name"
+            name="playerName"
+            type="text"
+            class="dp-input"
+            list="returning-players-list"
+            placeholder="e.g. Bill, Aidan, James &amp; Margaret…"
+            value="${esc(state.draft.playerName)}"
+            maxlength="60"
+            required
+            autocomplete="name"
+            ${loadedFromCloud ? "readonly" : ""}
+          />
+          ${loadedFromCloud ? `<span class="form-hint">Editing <strong>${esc(state.draft.playerName)}</strong>'s list (use <em>Switch Team / Start New</em> above to switch).</span>` : ""}
+          <datalist id="returning-players-list">
+            ${suggestions.map((n) => `<option value="${esc(n)}"></option>`).join("")}
+          </datalist>
+        </div>
+
+        <div class="control-group" style="margin-bottom:1.15rem">
+          <label for="entry-optional-password">
+            Optional Password <span style="color:var(--amber-bright);font-weight:400;text-transform:none">(optional — hide list until Jan 4)</span>
+          </label>
+          <div style="display:flex;gap:0.5rem">
             <input
-              id="entry-player-name"
-              name="playerName"
-              type="text"
+              id="entry-optional-password"
+              name="optionalPassword"
+              type="password"
               class="dp-input"
-              list="returning-players-list"
-              placeholder="e.g. Bill, Aidan, James &amp; Margaret…"
-              value="${esc(state.draft.playerName)}"
-              maxlength="60"
-              required
-              autocomplete="name"
-              ${loadedFromCloud ? "readonly" : ""}
+              placeholder="${state.draft.isSecret ? "Protected with your password" : "Leave blank to skip password"}"
+              value="${esc(state.draft.password || "")}"
+              maxlength="80"
+              autocomplete="new-password"
+              aria-describedby="entry-pw-help"
+              ${state.draft.isSecret ? "readonly" : ""}
             />
-            ${loadedFromCloud ? `<span class="form-hint">Editing <strong>${esc(state.draft.playerName)}</strong>'s list (use <em>Switch Team / Start New</em> above to switch).</span>` : ""}
-            <datalist id="returning-players-list">
-              ${suggestions.map((n) => `<option value="${esc(n)}"></option>`).join("")}
-            </datalist>
+            <button type="button" class="btn btn-secondary" id="toggle-entry-pw" aria-pressed="false" aria-label="Show optional password">Show</button>
           </div>
+          <div id="entry-pw-status" style="margin-top:0.45rem;font-size:0.82rem;line-height:1.4"></div>
+          <span id="entry-pw-help" class="form-hint">
+            <strong>Optional:</strong> Only needed if you want to keep your list secret from other players until rosters lock on <strong>Jan 4, ${esc(s.season)}</strong>. Leave blank if you don't mind others seeing your picks (and want to come back later without a password). This password will not be needed during the active season; it is only used to hide entries during pre-season roster population.
+          </span>
+        </div>
 
-          <div class="control-group" style="margin-bottom:1.15rem">
-            <label for="entry-optional-password">
-              Optional Password <span style="color:var(--amber-bright);font-weight:400;text-transform:none">(optional — hide list until Jan 4)</span>
-            </label>
-            <div style="display:flex;gap:0.5rem">
-              <input
-                id="entry-optional-password"
-                name="optionalPassword"
-                type="password"
-                class="dp-input"
-                placeholder="${state.draft.isSecret ? "Protected with your password" : "Leave blank to skip password"}"
-                value="${esc(state.draft.password || "")}"
-                maxlength="80"
-                autocomplete="new-password"
-                aria-describedby="entry-pw-help"
-                ${state.draft.isSecret ? "readonly" : ""}
-              />
-              <button type="button" class="btn btn-secondary" id="toggle-entry-pw" aria-pressed="false" aria-label="Show optional password">Show</button>
+        <search class="celeb-search-panel" aria-labelledby="celeb-lookup-label">
+          <form id="entry-search-form" novalidate>
+            <div class="celeb-search-head">
+              <label id="celeb-lookup-label" for="celeb-lookup-input">🔍 Search &amp; Add Celebrity</label>
+              <span class="celeb-search-badge">Wikidata Verified</span>
             </div>
-            <div id="entry-pw-status" style="margin-top:0.45rem;font-size:0.82rem;line-height:1.4"></div>
-            <span id="entry-pw-help" class="form-hint">
-              <strong>Optional:</strong> Only needed if you want to keep your list secret from other players until rosters lock on <strong>Jan 4, ${esc(s.season)}</strong>. Leave blank if you don't mind others seeing your picks (and want to come back later without a password). This password will not be needed during the active season; it is only used to hide entries during pre-season roster population.
-            </span>
-          </div>
-
-          <div class="control-group">
-            <label for="celeb-lookup-input">Search &amp; Add Celebrity (Wikidata Live Verification)</label>
-            <div style="display:flex;gap:0.5rem">
+            <div class="celeb-search-input-row">
               <input
                 id="celeb-lookup-input"
+                name="q"
                 type="search"
                 class="dp-input"
                 placeholder="Type any name or last name (e.g. Giuliani, Van Dyke, Mel Brooks)…"
                 autocomplete="off"
+                autocorrect="off"
+                autocapitalize="none"
                 spellcheck="false"
                 enterkeyhint="search"
+                aria-describedby="celeb-lookup-help"
               />
-              <button type="submit" class="btn btn-secondary" id="celeb-lookup-btn">Lookup</button>
+              <button type="submit" class="btn btn-amber" id="celeb-lookup-btn">Search</button>
             </div>
-            <span class="form-hint">Verifies birth date, age for ${esc(s.season)}, and catches anyone already deceased.</span>
-          </div>
-        </form>
+            <span id="celeb-lookup-help" class="form-hint" style="display:block;margin-top:0.4rem">
+              Start typing to search Wikidata — verifies birth date, age for ${esc(s.season)}, and flags anyone already deceased.
+            </span>
+          </form>
 
-        <div id="lookup-status" class="form-hint" aria-live="polite" style="margin-top:0.6rem"></div>
-        <div id="lookup-results" class="lookup-results"></div>
+          <div id="lookup-status" class="form-hint" aria-live="polite" style="margin-top:0.6rem"></div>
+          <div id="lookup-results" class="lookup-results"></div>
+        </search>
 
-        <details style="margin-top:1.25rem;border-top:1px solid var(--border-subtle);padding-top:0.9rem">
-          <summary style="cursor:pointer;font-family:var(--font-mono);font-size:0.8rem;color:var(--text-muted)">
-            Can't find someone on Wikidata? Add manually →
-          </summary>
-          <div style="display:grid;grid-template-columns:1fr 100px auto;gap:0.5rem;margin-top:0.75rem;align-items:end">
-            <div class="control-group" style="min-width:0">
-              <label for="manual-celeb-name">Celebrity Name</label>
-              <input id="manual-celeb-name" type="text" class="dp-input" placeholder="Full name" maxlength="100" />
-            </div>
-            <div class="control-group" style="min-width:0">
-              <label for="manual-celeb-age">Age (opt)</label>
-              <input id="manual-celeb-age" type="text" inputmode="numeric" pattern="\\d{1,3}" class="dp-input" placeholder="e.g. 84" />
-            </div>
-            <button type="button" class="btn btn-secondary" id="manual-add-btn">Add</button>
-          </div>
-        </details>
+        <div class="manual-fallback-bar">
+          <span>Not listed on Wikidata after searching above?</span>
+          <button type="button" class="manual-fallback-trigger" id="open-manual-entry-btn">
+            Add unverified pick manually…
+          </button>
+        </div>
 
         ${
           players.length > 0
@@ -2139,6 +2138,109 @@ function renderEntryPortal() {
   const lookupResults = container.querySelector("#lookup-results");
   let debounceId = null;
 
+  function openManualEntryModal(prefillName = "") {
+    if (state.draft.picks.length >= required) {
+      showToast(`Your roster already has ${required} picks!`, true);
+      return;
+    }
+    openDialog({
+      title: "Manual Entry (No Wikidata Search)",
+      bodyHtml: `
+        <div class="manual-warning-callout" role="note">
+          <p><strong>⚠️ This does NOT search for celebrities.</strong></p>
+          <p>Only use this if you already searched above and the person truly isn't listed on Wikidata. Manual picks skip automatic birth-date and already-deceased verification.</p>
+          <button type="button" class="manual-back-link" id="manual-back-to-search">← Go back to Celebrity Search</button>
+        </div>
+        <form id="manual-entry-form" novalidate>
+          <div class="manual-form-grid">
+            <div class="control-group" style="min-width:0">
+              <label for="manual-celeb-name">Full Name <span aria-hidden="true">*</span></label>
+              <input
+                id="manual-celeb-name"
+                name="manualName"
+                type="text"
+                class="dp-input"
+                placeholder="Exact full name"
+                value="${esc(prefillName)}"
+                maxlength="100"
+                required
+                enterkeyhint="next"
+                autofocus
+              />
+            </div>
+            <div class="control-group" style="min-width:0">
+              <label for="manual-celeb-age">Age in ${esc(s.season)} (opt)</label>
+              <input
+                id="manual-celeb-age"
+                name="manualAge"
+                type="text"
+                inputmode="numeric"
+                pattern="\\d{1,3}"
+                class="dp-input"
+                placeholder="e.g. 84"
+                maxlength="3"
+                enterkeyhint="done"
+              />
+            </div>
+          </div>
+          <div id="manual-entry-err" aria-live="polite"></div>
+        </form>
+      `,
+      footerHtml: `
+        <button type="button" class="btn btn-secondary" data-dialog-close>Cancel</button>
+        <button type="submit" form="manual-entry-form" class="btn btn-amber">Add Unverified Pick</button>
+      `,
+      onOpen(dlg) {
+        const mForm = dlg.querySelector("#manual-entry-form");
+        const mNameInput = dlg.querySelector("#manual-celeb-name");
+        const mAgeInput = dlg.querySelector("#manual-celeb-age");
+        const mErr = dlg.querySelector("#manual-entry-err");
+
+        dlg.querySelector("#manual-back-to-search")?.addEventListener("click", () => {
+          dlg.close("back");
+          lookupInput?.focus();
+          lookupInput?.select();
+        });
+
+        mNameInput.addEventListener("input", () => {
+          mNameInput.removeAttribute("aria-invalid");
+          mErr.innerHTML = "";
+        });
+        mAgeInput.addEventListener("input", () => {
+          mAgeInput.removeAttribute("aria-invalid");
+          mErr.innerHTML = "";
+        });
+
+        mForm.addEventListener("submit", (ev) => {
+          ev.preventDefault();
+          const mName = mNameInput.value.trim();
+          const mAgeRaw = mAgeInput.value.trim();
+          if (mName.length < 2) {
+            mNameInput.setAttribute("aria-invalid", "true");
+            mErr.innerHTML = `<div class="error-banner" style="margin-bottom:0">Enter the person's full name (at least 2 characters).</div>`;
+            mNameInput.focus();
+            return;
+          }
+          if (mAgeRaw && !/^\d{1,3}$/.test(mAgeRaw)) {
+            mAgeInput.setAttribute("aria-invalid", "true");
+            mErr.innerHTML = `<div class="error-banner" style="margin-bottom:0">Age must be a whole number (or leave blank).</div>`;
+            mAgeInput.focus();
+            return;
+          }
+          const ageNum = mAgeRaw ? Number(mAgeRaw) : null;
+          dlg.close("added");
+          addPickToDraft({
+            displayName: mName,
+            canonicalName: mName,
+            wikidataId: null,
+            birthDate: null,
+            ageAtStart: Number.isFinite(ageNum) ? ageNum : null,
+          });
+        });
+      },
+    });
+  }
+
   async function runLookup() {
     const q = lookupInput.value.trim();
     if (q.length < 2) {
@@ -2152,8 +2254,17 @@ function renderEntryPortal() {
       const data = await res.json();
       const results = data.results || [];
       if (results.length === 0) {
-        lookupStatus.textContent = `No Wikidata human matches for "${q}". You can still add them manually below.`;
-        lookupResults.innerHTML = "";
+        lookupStatus.textContent = "";
+        lookupResults.innerHTML = `
+          <div class="lookup-empty-card">
+            <div>No Wikidata matches found for <strong>"${esc(q)}"</strong>. Try a different spelling or just their last name.</div>
+            <button type="button" class="btn btn-secondary btn-sm" id="lookup-empty-manual-btn">
+              Add "${esc(q)}" manually (unverified)…
+            </button>
+          </div>`;
+        lookupResults.querySelector("#lookup-empty-manual-btn")?.addEventListener("click", () => {
+          openManualEntryModal(q);
+        });
         return;
       }
       lookupStatus.textContent = `Found ${results.length} match${results.length === 1 ? "" : "es"}:`;
@@ -2198,7 +2309,17 @@ function renderEntryPortal() {
         });
       });
     } catch {
-      lookupStatus.textContent = "Lookup temporarily unavailable — you can add picks manually below.";
+      lookupStatus.textContent = "";
+      lookupResults.innerHTML = `
+        <div class="lookup-empty-card">
+          <div>Wikidata search is temporarily unavailable.</div>
+          <button type="button" class="btn btn-secondary btn-sm" id="lookup-err-manual-btn">
+            Add "${esc(q)}" manually (unverified)…
+          </button>
+        </div>`;
+      lookupResults.querySelector("#lookup-err-manual-btn")?.addEventListener("click", () => {
+        openManualEntryModal(q);
+      });
     }
   }
 
@@ -2213,22 +2334,9 @@ function renderEntryPortal() {
     runLookup();
   });
 
-  // Manual pick add
-  container.querySelector("#manual-add-btn").addEventListener("click", () => {
-    const mName = container.querySelector("#manual-celeb-name").value.trim();
-    const mAgeRaw = container.querySelector("#manual-celeb-age").value.trim();
-    if (mName.length < 2) {
-      showToast("Enter a celebrity name first.", true);
-      return;
-    }
-    const ageNum = mAgeRaw ? Number(mAgeRaw) : null;
-    addPickToDraft({
-      displayName: mName,
-      canonicalName: mName,
-      wikidataId: null,
-      birthDate: null,
-      ageAtStart: Number.isFinite(ageNum) ? ageNum : null,
-    });
+  // Rare fallback modal trigger (never an inline text box next to Search)
+  container.querySelector("#open-manual-entry-btn")?.addEventListener("click", () => {
+    openManualEntryModal(lookupInput?.value?.trim() || "");
   });
 
   // Remove pick buttons -> auto-save immediately
