@@ -450,12 +450,21 @@ function renderSeasonHeader() {
       `Viewing permanently archived ${s.season} Death Pool records${snap}.`;
   }
 
-  // Show/hide 2027 Entry Portal tab based on season lock state
+  // Show/hide Entry Portal tab whenever an open pre-season exists (so clicking it from 2026 jumps straight to 2027)
   const entryTab = document.getElementById("tab-entry");
-  const canSubmit = Boolean(s && !s.entriesLocked && s.status === "open");
-  entryTab.hidden = !canSubmit;
-  if (canSubmit) {
-    entryTab.querySelector("span:last-child").textContent = `${s.season} Entry Portal`;
+  const openMeta = (state.seasonsIndex?.seasons || []).find((x) => {
+    if (x.status !== "open") return false;
+    const cached = state.allSeasonsCache.get(x.year);
+    return !cached || (!cached.entriesLocked && cached.status === "open");
+  });
+  const currentCanSubmit = Boolean(s && !s.entriesLocked && s.status === "open");
+  const entryTargetYear = currentCanSubmit ? s.season : openMeta ? openMeta.year : null;
+  entryTab.hidden = !entryTargetYear;
+  if (entryTargetYear) {
+    entryTab.dataset.targetSeason = String(entryTargetYear);
+    entryTab.querySelector("span:last-child").textContent = `${entryTargetYear} Entry Portal`;
+  } else {
+    delete entryTab.dataset.targetSeason;
   }
 
   // Admin nav button active highlight
@@ -2748,9 +2757,24 @@ async function init() {
 
   // Wire tab buttons & arrow-key navigation
   const tabList = document.getElementById("main-tablist");
-  tabList.addEventListener("click", (e) => {
+  tabList.addEventListener("click", async (e) => {
     const btn = e.target.closest('[role="tab"]');
-    if (btn && !btn.hidden) selectTab(btn.dataset.tab);
+    if (!btn || btn.hidden) return;
+    if (btn.dataset.tab === "entry") {
+      const targetYear = Number(btn.dataset.targetSeason || state.seasonsIndex?.defaultSeason || 2027);
+      if (targetYear && targetYear !== state.currentYear) {
+        state.isAdminRoute = false;
+        await loadSeason(targetYear);
+        state.activeTab =
+          state.seasonData && !state.seasonData.entriesLocked && state.seasonData.status === "open"
+            ? "entry"
+            : "leaderboard";
+        renderAll();
+        syncUrl();
+        return;
+      }
+    }
+    selectTab(btn.dataset.tab);
   });
   tabList.addEventListener("keydown", (e) => {
     const visibleTabs = Array.from(tabList.querySelectorAll('[role="tab"]:not([hidden])'));
