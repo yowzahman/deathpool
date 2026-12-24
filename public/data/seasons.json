@@ -14,8 +14,8 @@
       "label": "2026 Season (Active)",
       "status": "in_progress",
       "file": "/data/2026.json",
-      "liveApi": false,
-      "summary": "Active through Dec 31, 2026 — archive locks after Dec 31 (snapshot Dec 23, 2026)"
+      "liveApi": true,
+      "summary": "Active through Dec 31, 2026 — live deaths & Grim News Feed active until archive locks on Dec 31"
     }
   ]
 }

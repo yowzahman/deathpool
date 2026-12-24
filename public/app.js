@@ -8,6 +8,7 @@ const state = {
   activeTab: "leaderboard",
   isAdminRoute: false,
   adminAuthed: false,
+  adminYear: null,
   adminData: null,
   rosterFilters: {
     player: "ALL",
@@ -439,10 +440,9 @@ function renderSeasonHeader() {
   banner.hidden = !(isArchived || isInProgressPrior);
   const pillEl = banner.querySelector(".archive-pill");
   if (isInProgressPrior) {
-    const snap = s.snapshotDate ? ` · Snapshot ${s.snapshotDate}` : "";
     if (pillEl) pillEl.textContent = `${s.season} SEASON IN PROGRESS`;
     document.getElementById("archive-banner-text").textContent =
-      `Death Pool ${s.season} is still active through Dec 31, ${s.season} — final standings & archive lock on Dec 31${snap}.`;
+      `Death Pool ${s.season} is live through Dec 31, ${s.season} — deaths & Grim News Feed update automatically until final archive lock on Dec 31.`;
   } else if (isArchived) {
     const snap = s.snapshotDate ? ` · Snapshot ${s.snapshotDate}` : "";
     if (pillEl) pillEl.textContent = "ARCHIVED SEASON";
@@ -524,6 +524,7 @@ function selectTab(tabName) {
 
 function openAdminView() {
   state.isAdminRoute = true;
+  state.adminYear = state.currentYear;
   for (const tab of document.querySelectorAll('#main-tablist [role="tab"]')) {
     tab.setAttribute("aria-selected", "false");
     const panel = document.getElementById(`panel-${tab.dataset.tab}`);
@@ -2345,11 +2346,21 @@ async function renderAdminView() {
     return;
   }
 
-  // Authenticated: fetch full unsealed 2027 admin data
-  const adminYear = state.seasonsIndex?.defaultSeason || 2027;
+  // Authenticated: allow commissioner to manage any live season (e.g., 2027 and active 2026)
+  const allSeasons = state.seasonsIndex?.seasons || [];
+  const manageableSeasons = allSeasons.filter((s) => s.liveApi !== false || s.status !== "archived");
+  const fallbackYear = state.currentYear || state.seasonsIndex?.defaultSeason || 2027;
+  const adminYear =
+    state.adminYear && manageableSeasons.some((s) => s.year === state.adminYear)
+      ? state.adminYear
+      : manageableSeasons.some((s) => s.year === fallbackYear)
+        ? fallbackYear
+        : state.seasonsIndex?.defaultSeason || 2027;
+  state.adminYear = adminYear;
+
   const res = await fetch(`/api/admin/season/${adminYear}`, { credentials: "same-origin" });
   if (!res.ok) {
-    container.innerHTML = `<div class="error-banner">Failed to load admin season data.</div>`;
+    container.innerHTML = `<div class="error-banner">Failed to load admin season data for ${esc(adminYear)}.</div>`;
     return;
   }
   const d = await res.json();
@@ -2357,9 +2368,14 @@ async function renderAdminView() {
 
   const uniqueCelebs = Object.keys(d.celebrities || {}).sort((a, b) => a.localeCompare(b));
   const deathRecords = d.deathRecords || [];
+  const dbDeathNames = new Set(deathRecords.map((dr) => dr.canonical_name));
+  const baselineDeaths = Object.entries(d.celebrities || {})
+    .filter(([name, c]) => c?.deceased && !dbDeathNames.has(name))
+    .sort((a, b) => String(b[1].deathDate || "").localeCompare(String(a[1].deathDate || "")));
   const entries = d.players || [];
   const sentinelEvents = d.sentinel || [];
   const sentinelRuns = d.sentinelRuns || [];
+  const isStaticRosters = Boolean(d.staticRosters);
 
   container.innerHTML = `
     <div class="admin-grid">
@@ -2368,7 +2384,21 @@ async function renderAdminView() {
           <h2 class="section-title">Commissioner Console — ${esc(d.season)}</h2>
           <p class="section-subtitle">Manage entries, death confirmations/undos, bonuses, automated Grim News Feed scans, and GitHub archive exports.</p>
         </div>
-        <div style="display:flex;gap:0.6rem;flex-wrap:wrap">
+        <div style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:center">
+          <div style="display:flex;gap:0.35rem;flex-wrap:wrap" role="group" aria-label="Select season to manage">
+            ${manageableSeasons
+              .map(
+                (ms) => `
+              <button
+                type="button"
+                class="btn btn-sm ${ms.year === d.season ? "btn-primary" : "btn-secondary"}"
+                data-admin-season="${esc(ms.year)}"
+              >
+                ${esc(ms.year)}${ms.status === "in_progress" ? " (Active)" : ms.status === "open" ? " (Open)" : ""}
+              </button>`
+              )
+              .join("")}
+          </div>
           <a href="/api/admin/export/${esc(d.season)}" class="btn btn-amber" download="${esc(d.season)}.json">⬇ Export ${esc(d.season)}.json</a>
           <button type="button" class="btn btn-secondary" id="admin-logout-btn">Sign Out</button>
         </div>
@@ -2378,20 +2408,34 @@ async function renderAdminView() {
       <div class="card card-crimson">
         <div class="admin-toolbar">
           <div>
-            <h3 style="margin:0;font-family:var(--font-display);color:var(--amber-bright)">Season Lock &amp; Visibility</h3>
+            <h3 style="margin:0;font-family:var(--font-display);color:var(--amber-bright)">Season Lock &amp; Visibility (${esc(d.season)})</h3>
             <p class="form-hint" style="margin:0.25rem 0 0">
-              Current state: <strong>${d.entriesLocked ? "🔒 LOCKED (Rosters Public, Scoring Live)" : "✍️ OPEN (Accepting Entries, Picks Sealed from Public)"}</strong>
+              Current state: <strong>${
+                isStaticRosters
+                  ? d.status === "archived"
+                    ? `📦 ARCHIVED (${entries.length} locked rosters, finalized)`
+                    : `🟢 ACTIVE THROUGH DEC 31 (${entries.length} locked rosters, live deaths & Grim News Feed)`
+                  : d.entriesLocked
+                    ? "🔒 LOCKED (Rosters Public, Scoring Live)"
+                    : "✍️ OPEN (Accepting Entries, Password-Protected Picks Sealed)"
+              }</strong>
             </p>
           </div>
-          <button type="button" class="btn ${d.entriesLocked ? "btn-secondary" : "btn-primary"}" id="toggle-lock-btn">
-            ${d.entriesLocked ? "Re-Open Entries & Seal Picks" : "🔒 Lock Season & Reveal All 2027 Rosters"}
-          </button>
+          ${
+            isStaticRosters
+              ? `<button type="button" class="btn ${d.status === "archived" ? "btn-secondary" : "btn-primary"}" id="toggle-archive-btn">
+                   ${d.status === "archived" ? `Re-Activate ${esc(d.season)} Season` : `🔒 Finalize & Archive ${esc(d.season)}`}
+                 </button>`
+              : `<button type="button" class="btn ${d.entriesLocked ? "btn-secondary" : "btn-primary"}" id="toggle-lock-btn">
+                   ${d.entriesLocked ? "Re-Open Entries & Seal Secret Picks" : `🔒 Lock Season & Reveal All ${esc(d.season)} Rosters`}
+                 </button>`
+          }
         </div>
       </div>
 
       <!-- 2. Confirm Death & Award Bonuses -->
       <div class="card">
-        <h3 style="margin:0 0 0.75rem;font-family:var(--font-display);color:var(--amber-bright)">Confirm Death &amp; Bonuses</h3>
+        <h3 style="margin:0 0 0.75rem;font-family:var(--font-display);color:var(--amber-bright)">Confirm Death &amp; Bonuses (${esc(d.season)})</h3>
         <form id="admin-death-form">
           <div class="admin-form-grid">
             <div class="control-group">
@@ -2415,13 +2459,13 @@ async function renderAdminView() {
             <label class="checkbox-item"><input type="checkbox" id="bonus-suicide" /> Suicide (+20)</label>
             <label class="checkbox-item"><input type="checkbox" id="bonus-birthday" /> Birthday Death (+50)</label>
           </div>
-          <button type="submit" class="btn btn-primary">💀 Confirm Death &amp; Update Standings</button>
+          <button type="submit" class="btn btn-primary">💀 Confirm ${esc(d.season)} Death &amp; Update Standings</button>
         </form>
 
         ${
           deathRecords.length > 0
             ? `<div style="margin-top:1.25rem">
-                 <div class="stat-row-sub" style="margin-bottom:0.5rem">RECORDED DEATHS (AUTO-WIKIDATA &amp; MANUAL):</div>
+                 <div class="stat-row-sub" style="margin-bottom:0.5rem">LIVE RECORDED DEATHS (AUTO-WIKIDATA &amp; MANUAL):</div>
                  <ul class="stat-list">
                    ${deathRecords
                      .map(
@@ -2443,11 +2487,33 @@ async function renderAdminView() {
                </div>`
             : ""
         }
+
+        ${
+          baselineDeaths.length > 0
+            ? `<div style="margin-top:1.25rem">
+                 <div class="stat-row-sub" style="margin-bottom:0.5rem">EARLIER ${esc(d.season)} CONFIRMED DEATHS (${baselineDeaths.length}):</div>
+                 <ul class="stat-list">
+                   ${baselineDeaths
+                     .map(
+                       ([name, rec]) => `
+                     <li class="lookup-item is-dead-warn">
+                       <div>
+                         <strong>${esc(name)}</strong>
+                         <span class="stat-row-sub">· ${esc(rec.deathDate || "2026")} · Age ${esc(rec.ageAtDeath ?? rec.age ?? "—")}${rec.crimeBonus ? " · +10 Crime" : ""}${rec.suicideBonus ? " · +20 Suicide" : ""}${rec.birthdayBonus ? " · +50 Bday" : ""}</span>
+                       </div>
+                       <button type="button" class="btn btn-secondary btn-sm" data-edit-death="${esc(name)}">Edit / Bonuses</button>
+                     </li>`
+                     )
+                     .join("")}
+                 </ul>
+               </div>`
+            : ""
+        }
       </div>
 
       <!-- 3. Submitted Entries (Unsealed for Commissioner) -->
       <div class="card">
-        <h3 style="margin:0 0 0.75rem;font-family:var(--font-display);color:var(--amber-bright)">Submitted ${esc(d.season)} Entries (${entries.length})</h3>
+        <h3 style="margin:0 0 0.75rem;font-family:var(--font-display);color:var(--amber-bright)">${isStaticRosters ? `Locked ${esc(d.season)} Rosters` : `Submitted ${esc(d.season)} Entries`} (${entries.length})</h3>
         ${
           entries.length === 0
             ? `<p class="form-hint">No entries submitted yet for ${esc(d.season)}.</p>`
@@ -2458,11 +2524,15 @@ async function renderAdminView() {
                   <li class="lookup-item">
                     <div>
                       <strong>${esc(en.name)}</strong>
-                      <span class="stat-row-sub">· ${(en.picks || []).length}/20 picks · ${en.isComplete === false ? "Partial List" : "Complete"} · ${en.isSecret ? "🔒 Secret" : "👁️ Public"}</span>
+                      <span class="stat-row-sub">· ${(en.picks || []).length}/20 picks · ${en.static ? "🔒 Locked Season Roster" : `${en.isComplete === false ? "Partial List" : "Complete"} · ${en.isSecret ? "🔒 Secret" : "👁️ Public"}`}</span>
                     </div>
                     <div style="display:flex;gap:0.45rem">
                       <button type="button" class="btn btn-secondary btn-sm" data-view-entry="${esc(en.id)}">Inspect Picks</button>
-                      <button type="button" class="btn btn-secondary btn-sm" data-del-entry="${esc(en.id)}" data-del-name="${esc(en.name)}">Delete</button>
+                      ${
+                        en.static
+                          ? ""
+                          : `<button type="button" class="btn btn-secondary btn-sm" data-del-entry="${esc(en.id)}" data-del-name="${esc(en.name)}">Delete</button>`
+                      }
                     </div>
                   </li>`
                   )
@@ -2475,19 +2545,19 @@ async function renderAdminView() {
       <div class="card">
         <div class="admin-toolbar" style="margin-bottom:1rem">
           <div>
-            <h3 style="margin:0;font-family:var(--font-display);color:var(--amber-bright)">Automated Grim News Feed</h3>
+            <h3 style="margin:0;font-family:var(--font-display);color:var(--amber-bright)">Automated Grim News Feed (${esc(d.season)})</h3>
             <p class="form-hint" style="margin:0.2rem 0 0">Runs every 6 hours automatically on Cloudflare Cron (Wikidata auto-death + Google News RSS + Workers AI).</p>
           </div>
-          <button type="button" class="btn btn-amber" id="run-sentinel-btn">⚡ Run Grim News Feed Scan Now</button>
+          <button type="button" class="btn btn-amber" id="run-sentinel-btn">⚡ Run ${esc(d.season)} Grim News Feed Scan Now</button>
         </div>
 
         <form id="admin-alert-form" style="display:grid;grid-template-columns:200px 1fr auto;gap:0.6rem;align-items:end;margin-bottom:1rem">
           <div class="control-group" style="min-width:0">
             <label for="alert-celeb">Celebrity (opt)</label>
-            <input id="alert-celeb" type="text" class="dp-input" placeholder="e.g. Joe Biden" />
+            <input id="alert-celeb" type="text" class="dp-input" list="admin-celebs-list" placeholder="e.g. Joe Biden" />
           </div>
           <div class="control-group" style="min-width:0">
-            <label for="alert-msg">Post Manual Grim News Feed Alert</label>
+            <label for="alert-msg">Post Manual ${esc(d.season)} Grim News Feed Alert</label>
             <input id="alert-msg" type="text" class="dp-input" placeholder="Hospitalization or health update…" required />
           </div>
           <button type="submit" class="btn btn-secondary">Post Alert</button>
@@ -2496,7 +2566,7 @@ async function renderAdminView() {
         ${
           sentinelRuns.length > 0
             ? `<div style="margin-bottom:1rem">
-                 <div class="stat-row-sub" style="margin-bottom:0.4rem">RECENT AUTOMATED SCANS:</div>
+                 <div class="stat-row-sub" style="margin-bottom:0.4rem">RECENT AUTOMATED SCANS (${esc(d.season)}):</div>
                  <ul class="stat-list">
                    ${sentinelRuns
                      .map(
@@ -2510,15 +2580,19 @@ async function renderAdminView() {
 
         ${
           sentinelEvents.length > 0
-            ? `<div class="stat-row-sub" style="margin-bottom:0.4rem">ACTIVE GRIM NEWS FEED ITEMS:</div>
+            ? `<div class="stat-row-sub" style="margin-bottom:0.4rem">ACTIVE GRIM NEWS FEED ITEMS (${esc(d.season)}):</div>
                <ul class="stat-list">
                  ${sentinelEvents
-                   .slice(0, 10)
+                   .slice(0, 12)
                    .map(
                      (ev) => `
                    <li class="lookup-item">
                      <div style="font-size:0.86rem">${esc(ev.message)}</div>
-                     <button type="button" class="btn btn-secondary btn-sm" data-dismiss-sentinel="${esc(ev.id)}">Dismiss</button>
+                     ${
+                       ev.fromDb !== false && ev.id
+                         ? `<button type="button" class="btn btn-secondary btn-sm" data-dismiss-sentinel="${esc(ev.id)}">Dismiss</button>`
+                         : `<span class="stat-row-sub">Historical</span>`
+                     }
                    </li>`
                    )
                    .join("")}
@@ -2529,6 +2603,14 @@ async function renderAdminView() {
     </div>
   `;
 
+  // Wire admin season switcher
+  container.querySelectorAll("[data-admin-season]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.adminYear = Number(btn.dataset.adminSeason);
+      renderAdminView();
+    });
+  });
+
   // Wire admin actions
   container.querySelector("#admin-logout-btn").addEventListener("click", async () => {
     await fetch("/api/admin/logout", { method: "POST", credentials: "same-origin" });
@@ -2537,20 +2619,45 @@ async function renderAdminView() {
     renderAdminView();
   });
 
-  container.querySelector("#toggle-lock-btn").addEventListener("click", async () => {
-    const nextLocked = !d.entriesLocked;
-    const r = await fetch("/api/admin/settings", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      credentials: "same-origin",
-      body: JSON.stringify({ season: d.season, entriesLocked: nextLocked }),
+  const lockBtn = container.querySelector("#toggle-lock-btn");
+  if (lockBtn) {
+    lockBtn.addEventListener("click", async () => {
+      const nextLocked = !d.entriesLocked;
+      const r = await fetch("/api/admin/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ season: d.season, entriesLocked: nextLocked }),
+      });
+      if (r.ok) {
+        showToast(nextLocked ? `${d.season} season locked & rosters revealed!` : `${d.season} entries re-opened.`);
+        await loadSeasonsIndex();
+        await loadSeason(d.season);
+        renderSeasonHeader();
+        renderAdminView();
+      }
     });
-    if (r.ok) {
-      showToast(nextLocked ? `${d.season} season locked & rosters revealed!` : `${d.season} entries re-opened.`);
-      await loadSeason(d.season);
-      renderAdminView();
-    }
-  });
+  }
+
+  const archiveBtn = container.querySelector("#toggle-archive-btn");
+  if (archiveBtn) {
+    archiveBtn.addEventListener("click", async () => {
+      const nextStatus = d.status === "archived" ? "in_progress" : "archived";
+      const r = await fetch("/api/admin/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ season: d.season, entriesLocked: true, status: nextStatus }),
+      });
+      if (r.ok) {
+        showToast(nextStatus === "archived" ? `${d.season} season archived & finalized!` : `${d.season} season re-activated.`);
+        await loadSeasonsIndex();
+        await loadSeason(d.season);
+        renderSeasonHeader();
+        renderAdminView();
+      }
+    });
+  }
 
   // Auto-fill age when selecting a drafted celebrity in the death form
   const celebInput = container.querySelector("#death-celeb");
@@ -2567,6 +2674,22 @@ async function renderAdminView() {
   }
   celebInput.addEventListener("change", tryAutofillAge);
   dateInput.addEventListener("change", tryAutofillAge);
+
+  container.querySelectorAll("[data-edit-death]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const name = btn.dataset.editDeath;
+      const rec = d.celebrities?.[name];
+      if (!rec) return;
+      celebInput.value = name;
+      if (rec.deathDate) dateInput.value = rec.deathDate;
+      if (rec.ageAtDeath != null || rec.age != null) ageInput.value = String(rec.ageAtDeath ?? rec.age);
+      container.querySelector("#bonus-crime").checked = Boolean(rec.crimeBonus);
+      container.querySelector("#bonus-suicide").checked = Boolean(rec.suicideBonus);
+      container.querySelector("#bonus-birthday").checked = Boolean(rec.birthdayBonus);
+      celebInput.scrollIntoView({ behavior: "smooth", block: "center" });
+      showToast(`Loaded ${name} into the death form — adjust bonuses and click Confirm to save.`);
+    });
+  });
 
   container.querySelector("#admin-death-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -2590,7 +2713,7 @@ async function renderAdminView() {
       showToast(out.error || "Failed to record death", true);
       return;
     }
-    showToast(`Confirmed death for ${out.canonicalName} (Age ${out.ageAtDeath}).`);
+    showToast(`Confirmed ${d.season} death for ${out.canonicalName} (Age ${out.ageAtDeath}).`);
     await loadSeason(d.season);
     renderAdminView();
   });

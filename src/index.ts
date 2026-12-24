@@ -247,86 +247,122 @@ async function buildLiveSeasonPayload(
   ]);
 
   const baseCelebrities = (base.celebrities as Record<string, CelebrityRecord> | undefined) ?? {};
-  const celebrities: Record<string, CelebrityRecord> = { ...baseCelebrities };
+  const celebrities: Record<string, CelebrityRecord> = {};
+  for (const [k, v] of Object.entries(baseCelebrities)) {
+    celebrities[k] = { ...v };
+  }
 
-  // Populate celebrities from D1 entries that are visible (either public/no-password, locked, or admin view)
+  // Populate players from D1 entries, falling back to static base.players (e.g., locked 2026 rosters)
+  const dbEntryRows = entriesRes.results ?? [];
+  const basePlayers = Array.isArray(base.players) ? (base.players as Array<{ name: string; picks: PlayerPick[] }>) : [];
+  const staticRosters = dbEntryRows.length === 0 && basePlayers.length > 0;
   const players: Array<Record<string, unknown>> = [];
-  for (const row of entriesRes.results ?? []) {
-    let picks: PlayerPick[] = [];
-    try {
-      picks = JSON.parse(row.picks_json) as PlayerPick[];
-    } catch {
-      picks = [];
-    }
 
-    const isSecret = row.is_secret === 1;
-    const revealThisRow = revealPicks || !isSecret;
-
-    if (revealThisRow) {
-      for (const p of picks) {
-        const key = p.canonicalName || p.displayName;
-        if (!celebrities[key]) {
-          celebrities[key] = {
-            birthDate: p.birthDate ?? null,
-            age: p.ageAtStart ?? (p.birthDate ? calculateAgeOnDate(p.birthDate, settings.eligible_start) : null),
-            wikidataId: p.wikidataId ?? null,
-            deceased: false,
-          };
-        } else {
-          if (!celebrities[key].birthDate && p.birthDate) celebrities[key].birthDate = p.birthDate;
-          if (!celebrities[key].wikidataId && p.wikidataId) celebrities[key].wikidataId = p.wikidataId;
-        }
-      }
+  if (staticRosters) {
+    for (const bp of basePlayers) {
+      const picks = Array.isArray(bp.picks) ? bp.picks : [];
       players.push({
-        id: row.id,
-        name: row.player_name,
-        submittedAt: row.submitted_at,
-        updatedAt: row.updated_at,
+        id: `static-${seasonYear}-${slugifyPlayer(bp.name)}`,
+        name: bp.name,
+        static: true,
         sealed: false,
-        isSecret,
-        isComplete: row.is_complete !== 0,
+        isSecret: false,
+        isComplete: true,
         pickCount: picks.length,
         picks,
       });
-    } else {
-      players.push({
-        id: row.id,
-        name: row.player_name,
-        submittedAt: row.submitted_at,
-        updatedAt: row.updated_at,
-        sealed: true,
-        isSecret: true,
-        isComplete: row.is_complete !== 0,
-        pickCount: picks.length,
-        picks: [],
-      });
+    }
+  } else {
+    for (const row of dbEntryRows) {
+      let picks: PlayerPick[] = [];
+      try {
+        picks = JSON.parse(row.picks_json) as PlayerPick[];
+      } catch {
+        picks = [];
+      }
+
+      const isSecret = row.is_secret === 1;
+      const revealThisRow = revealPicks || !isSecret;
+
+      if (revealThisRow) {
+        for (const p of picks) {
+          const key = p.canonicalName || p.displayName;
+          if (!celebrities[key]) {
+            celebrities[key] = {
+              birthDate: p.birthDate ?? null,
+              age: p.ageAtStart ?? (p.birthDate ? calculateAgeOnDate(p.birthDate, settings.eligible_start) : null),
+              wikidataId: p.wikidataId ?? null,
+              deceased: false,
+            };
+          } else {
+            if (!celebrities[key].birthDate && p.birthDate) celebrities[key].birthDate = p.birthDate;
+            if (!celebrities[key].wikidataId && p.wikidataId) celebrities[key].wikidataId = p.wikidataId;
+          }
+        }
+        players.push({
+          id: row.id,
+          name: row.player_name,
+          submittedAt: row.submitted_at,
+          updatedAt: row.updated_at,
+          sealed: false,
+          isSecret,
+          isComplete: row.is_complete !== 0,
+          pickCount: picks.length,
+          picks,
+        });
+      } else {
+        players.push({
+          id: row.id,
+          name: row.player_name,
+          submittedAt: row.submitted_at,
+          updatedAt: row.updated_at,
+          sealed: true,
+          isSecret: true,
+          isComplete: row.is_complete !== 0,
+          pickCount: picks.length,
+          picks: [],
+        });
+      }
     }
   }
 
-  // Merge active D1 death records into celebrities
-  const activeDeaths = (deathsRes.results ?? []).filter((d) => d.active === 1);
+  // Merge D1 death records into celebrities (active=1 confirms/overrides; active=0 suppresses/undoes)
+  const allDeaths = deathsRes.results ?? [];
   if (revealPicks) {
-    for (const d of activeDeaths) {
+    for (const d of allDeaths) {
       const prev = celebrities[d.canonical_name] ?? { deceased: false };
-      celebrities[d.canonical_name] = {
-        ...prev,
-        birthDate: d.birth_date ?? prev.birthDate ?? null,
-        wikidataId: d.wikidata_id ?? prev.wikidataId ?? null,
-        deceased: true,
-        deathDate: d.death_date,
-        ageAtDeath: d.age_at_death,
-        crimeBonus: Boolean(d.crime_bonus),
-        suicideBonus: Boolean(d.suicide_bonus),
-        birthdayBonus: Boolean(d.birthday_bonus),
-        source: d.source,
-        sourceUrl: d.source_url,
-        notes: d.notes,
-      };
+      if (d.active === 1) {
+        celebrities[d.canonical_name] = {
+          ...prev,
+          birthDate: d.birth_date ?? prev.birthDate ?? null,
+          wikidataId: d.wikidata_id ?? prev.wikidataId ?? null,
+          deceased: true,
+          deathDate: d.death_date,
+          ageAtDeath: d.age_at_death,
+          crimeBonus: Boolean(d.crime_bonus),
+          suicideBonus: Boolean(d.suicide_bonus),
+          birthdayBonus: Boolean(d.birthday_bonus),
+          source: d.source,
+          sourceUrl: d.source_url,
+          notes: d.notes,
+        };
+      } else {
+        celebrities[d.canonical_name] = {
+          ...prev,
+          deceased: false,
+          deathDate: undefined,
+          ageAtDeath: undefined,
+          crimeBonus: false,
+          suicideBonus: false,
+          birthdayBonus: false,
+        };
+      }
     }
   }
 
-  const sentinel = (sentinelRes.results ?? []).map((ev) => ({
+  const dbSentinel = (sentinelRes.results ?? []).map((ev) => ({
     id: ev.id,
+    fromDb: true,
     type: ev.event_type,
     celebrity: ev.celebrity,
     canonicalName: ev.canonical_name,
@@ -338,15 +374,29 @@ async function buildLiveSeasonPayload(
     sourceTitle: ev.source_title,
   }));
 
+  const staticSentinel = Array.isArray(base.sentinel)
+    ? (base.sentinel as Array<Record<string, unknown>>).map((ev) => ({ ...ev, fromDb: false }))
+    : [];
+  const sentinel = staticRosters ? [...dbSentinel, ...staticSentinel] : dbSentinel;
+
   const hasSecretEntries = players.some((p) => p.sealed === true);
   const allSealed = !revealPicks && (players.length === 0 || players.every((p) => p.sealed === true));
+  const resolvedStatus =
+    settings.status === "archived"
+      ? "archived"
+      : settings.status === "in_progress"
+        ? "in_progress"
+        : effectivelyLocked
+          ? "active"
+          : settings.status;
 
   const payload: Record<string, unknown> = {
     ...base,
     season: seasonYear,
-    status: effectivelyLocked ? (settings.status === "archived" ? "archived" : "active") : settings.status,
+    status: resolvedStatus,
     entriesLocked: effectivelyLocked,
     entriesLockedManual: Boolean(settings.entries_locked),
+    staticRosters,
     deadlinePassed,
     entryDeadline: settings.entry_deadline_iso,
     eligibleStart: settings.eligible_start,
@@ -361,7 +411,7 @@ async function buildLiveSeasonPayload(
   };
 
   if (includeAdminDetails) {
-    payload.deathRecords = deathsRes.results ?? [];
+    payload.deathRecords = allDeaths;
   }
 
   return payload;
@@ -403,9 +453,17 @@ export default {
           if (!st) return s;
           const deadlinePassed = Date.now() > Date.parse(st.entry_deadline_iso);
           const locked = Boolean(st.entries_locked) || deadlinePassed;
+          const resolvedStatus =
+            st.status === "archived"
+              ? "archived"
+              : st.status === "in_progress"
+                ? "in_progress"
+                : locked
+                  ? "active"
+                  : st.status;
           return {
             ...s,
-            status: locked ? (st.status === "archived" ? "archived" : "active") : st.status,
+            status: resolvedStatus,
             entriesLocked: locked,
             entryDeadline: st.entry_deadline_iso,
           };
@@ -921,20 +979,36 @@ export default {
             )
             .run();
 
-          // Log Sentinel death events for players who drafted this celebrity (if not already logged)
+          // Log Grim News Feed death events for players who drafted this celebrity (D1 entries or static baseline rosters)
           const entriesRes = await env.DB.prepare(`SELECT player_name, picks_json FROM entries WHERE season = ?`)
             .bind(season)
             .all<{ player_name: string; picks_json: string }>();
 
+          const rosterList: Array<{ playerName: string; picks: PlayerPick[] }> = [];
           for (const row of entriesRes.results ?? []) {
-            let picks: PlayerPick[] = [];
             try {
-              picks = JSON.parse(row.picks_json) as PlayerPick[];
+              const picks = JSON.parse(row.picks_json) as PlayerPick[];
+              if (Array.isArray(picks)) rosterList.push({ playerName: row.player_name, picks });
             } catch {
               continue;
             }
-            if (picks.some((p) => (p.canonicalName || p.displayName).toLowerCase() === canonicalName.toLowerCase())) {
-              const fp = `manual-death:${season}:${canonicalName.toLowerCase()}:${row.player_name.toLowerCase()}`;
+          }
+          if (rosterList.length === 0) {
+            const baseStatic = await loadStaticJson<{ players?: Array<{ name: string; picks: PlayerPick[] }> }>(
+              request,
+              env,
+              `/data/${season}.json`
+            );
+            for (const bp of baseStatic?.players ?? []) {
+              if (bp?.name && Array.isArray(bp.picks)) {
+                rosterList.push({ playerName: bp.name, picks: bp.picks });
+              }
+            }
+          }
+
+          for (const row of rosterList) {
+            if (row.picks.some((p) => (p.canonicalName || p.displayName).toLowerCase() === canonicalName.toLowerCase())) {
+              const fp = `manual-death:${season}:${canonicalName.toLowerCase()}:${row.playerName.toLowerCase()}`;
               await env.DB.prepare(
                 `INSERT INTO sentinel_events
                  (id, season, event_type, celebrity, canonical_name, player_name, message, fingerprint, dismissed, created_at)
@@ -946,8 +1020,8 @@ export default {
                   season,
                   canonicalName,
                   canonicalName,
-                  row.player_name,
-                  `${canonicalName} marked as DIED 💀 (Player: ${row.player_name})`,
+                  row.playerName,
+                  `${canonicalName} marked as DIED 💀 (Player: ${row.playerName})`,
                   fp,
                   nowIso
                 )
@@ -1079,8 +1153,44 @@ export default {
   },
 
   async scheduled(controller: ScheduledController, env: WorkerEnv, ctx: ExecutionContext): Promise<void> {
-    const season = Number(env.ACTIVE_SEASON || "2027");
-    console.log(JSON.stringify({ message: "cron_sentinel_triggered", cron: controller.cron, season }));
-    ctx.waitUntil(runSentinelScan(env, season));
+    const tz = env.DEFAULT_TIMEZONE || "America/Bogota";
+    const todayLocal = new Intl.DateTimeFormat("en-CA", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+
+    const runAll = async () => {
+      const rowsRes = await env.DB.prepare(
+        `SELECT season, status, entries_locked, entry_deadline_iso, eligible_start, eligible_end
+         FROM season_settings
+         WHERE status != 'archived'
+         ORDER BY season ASC`
+      ).all<SeasonSettingsRow>();
+
+      const dueSeasons: number[] = [];
+      for (const row of rowsRes.results ?? []) {
+        const deadlinePassed = Date.now() > Date.parse(row.entry_deadline_iso);
+        const locked = Boolean(row.entries_locked) || deadlinePassed;
+        if (!locked) continue;
+        if (todayLocal >= row.eligible_start && todayLocal <= row.eligible_end) {
+          dueSeasons.push(row.season);
+        }
+      }
+
+      if (dueSeasons.length === 0) {
+        const fallback = Number(env.ACTIVE_SEASON || "2027");
+        console.log(JSON.stringify({ message: "cron_sentinel_skipped_no_active_window", cron: controller.cron, todayLocal, fallback }));
+        return;
+      }
+
+      for (const season of dueSeasons) {
+        console.log(JSON.stringify({ message: "cron_sentinel_triggered", cron: controller.cron, season, todayLocal }));
+        await runSentinelScan(env, season);
+      }
+    };
+
+    ctx.waitUntil(runAll());
   },
 } satisfies ExportedHandler<WorkerEnv>;

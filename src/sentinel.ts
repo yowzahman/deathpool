@@ -215,38 +215,82 @@ export async function runSentinelScan(env: Env, season: number): Promise<Sentine
       knownDeathOrUndone.add(row.canonical_name);
     }
 
+    const baseStatic = await (async (): Promise<{
+      celebrities?: Record<string, { birthDate?: string | null; age?: number | null; wikidataId?: string | null; deceased?: boolean }>;
+      players?: Array<{ name: string; picks: PlayerPick[] }>;
+    } | null> => {
+      try {
+        if (!env.ASSETS) return null;
+        const assetRes = await env.ASSETS.fetch(new Request(`https://assets.local/data/${season}.json`));
+        if (!assetRes.ok) return null;
+        return (await assetRes.json()) as {
+          celebrities?: Record<string, { birthDate?: string | null; age?: number | null; wikidataId?: string | null; deceased?: boolean }>;
+          players?: Array<{ name: string; picks: PlayerPick[] }>;
+        };
+      } catch {
+        return null;
+      }
+    })();
+
+    if (baseStatic?.celebrities) {
+      for (const [celebName, rec] of Object.entries(baseStatic.celebrities)) {
+        if (rec?.deceased) {
+          knownDeathOrUndone.add(celebName);
+        }
+      }
+    }
+
     // Build unique living celebrity targets + who drafted them
     const targetMap = new Map<
       string,
       { canonicalName: string; wikidataId: string | null; birthDate: string | null; age: number | null; players: string[] }
     >();
 
+    const rosterRows: Array<{ playerName: string; picks: PlayerPick[] }> = [];
     for (const row of entriesRes.results ?? []) {
-      let picks: PlayerPick[] = [];
       try {
-        picks = JSON.parse(row.picks_json) as PlayerPick[];
+        const picks = JSON.parse(row.picks_json) as PlayerPick[];
+        if (Array.isArray(picks)) rosterRows.push({ playerName: row.player_name, picks });
       } catch {
         continue;
       }
-      for (const p of picks) {
+    }
+    if (rosterRows.length === 0 && Array.isArray(baseStatic?.players)) {
+      for (const pl of baseStatic.players) {
+        if (pl?.name && Array.isArray(pl.picks)) {
+          rosterRows.push({ playerName: pl.name, picks: pl.picks });
+        }
+      }
+    }
+
+    for (const row of rosterRows) {
+      for (const p of row.picks) {
         const key = (p.canonicalName || p.displayName || "").trim();
         if (!key) continue;
+        const baseRec = baseStatic?.celebrities?.[key];
         const existing = targetMap.get(key);
         if (existing) {
-          if (!existing.players.includes(row.player_name)) {
-            existing.players.push(row.player_name);
+          if (!existing.players.includes(row.playerName)) {
+            existing.players.push(row.playerName);
           }
-          if (!existing.wikidataId && p.wikidataId) existing.wikidataId = p.wikidataId;
-          if (!existing.birthDate && p.birthDate) existing.birthDate = p.birthDate;
+          if (!existing.wikidataId && (p.wikidataId || baseRec?.wikidataId)) {
+            existing.wikidataId = p.wikidataId ?? baseRec?.wikidataId ?? null;
+          }
+          if (!existing.birthDate && (p.birthDate || baseRec?.birthDate)) {
+            existing.birthDate = p.birthDate ?? baseRec?.birthDate ?? null;
+          }
         } else {
+          const birthDate = p.birthDate ?? baseRec?.birthDate ?? null;
           const age =
-            p.ageAtStart ?? (p.birthDate ? calculateAgeOnDate(p.birthDate, new Date().toISOString().slice(0, 10)) : null);
+            p.ageAtStart ??
+            baseRec?.age ??
+            (birthDate ? calculateAgeOnDate(birthDate, new Date().toISOString().slice(0, 10)) : null);
           targetMap.set(key, {
             canonicalName: key,
-            wikidataId: p.wikidataId ?? null,
-            birthDate: p.birthDate ?? null,
+            wikidataId: p.wikidataId ?? baseRec?.wikidataId ?? null,
+            birthDate,
             age,
-            players: [row.player_name],
+            players: [row.playerName],
           });
         }
       }
