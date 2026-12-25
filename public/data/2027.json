@@ -25,6 +25,7 @@
     "formula": "Points = 100 - (Age at Death)",
     "eligibleWindow": "Jan 5, 2027 thru Dec 31, 2027",
     "deadline": "All game times are Colombia Standard Time. Entries accepted through 11:59 PM Jan 4, 2027.",
+    "preSeasonDeath": "If a celebrity is chosen during the selection period and then dies before the season officially begins (2027 starts on Jan. 5), the death will not count toward your score, and you will be allowed to pick a different celebrity in their place.",
     "reporting": "Automated Grim News Feed monitors news and Wikidata around the clock; contestants may also report deaths and bonus eligibility.",
     "goldenRule": "You may NOT kill the celebrity.",
     "bonuses": [

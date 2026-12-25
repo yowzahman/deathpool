@@ -1491,6 +1491,7 @@ function renderRules() {
       <ul class="protocol-list">
         <li><strong>Eligible Deaths:</strong> Must occur from <strong>${esc(r.eligibleWindow)}</strong>.</li>
         <li><strong>Deadlines:</strong> ${esc(r.deadline)}</li>
+        ${r.preSeasonDeath ? `<li><strong>Pre-Season Deaths:</strong> ${esc(r.preSeasonDeath)}</li>` : ""}
         <li><strong>Reporting &amp; Grim News Feed:</strong> ${esc(r.reporting)}</li>
         <li><strong>The Golden Rule:</strong> <span style="color:#fca5a5;font-weight:700">${esc(r.goldenRule)}</span></li>
       </ul>
