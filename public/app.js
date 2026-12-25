@@ -2224,7 +2224,7 @@ function renderEntryPortal() {
         </ol>
 
         <div class="entry-roster-footer">
-          <span class="form-hint">Come back anytime until Jan 4, ${esc(s.season)} 11:59 PM COT — once you reach ${required} picks, your roster is marked complete.</span>
+          <span class="form-hint">Once you reach ${required} picks, your roster is marked complete — <strong>but it is not locked yet.</strong> You can still come back anytime until <strong>Jan 4, ${esc(s.season)} at 11:59 PM COT</strong> to swap or edit picks.</span>
         </div>
       </div>
     </div>
