@@ -2014,43 +2014,43 @@ function renderEntryPortal() {
   container.innerHTML = `
     <div class="card card-crimson entry-hero">
       <div>
-        <div style="font-family:var(--font-mono);font-size:0.75rem;color:#fca5a5;letter-spacing:0.14em">OFFICIAL DRAFT SUBMISSION</div>
-        <h2 class="section-title" style="margin-top:0.25rem">Populate Your ${esc(s.season)} Death Pool Picks</h2>
-        <p class="section-subtitle" style="max-width:66ch">
+        <div class="entry-eyebrow">OFFICIAL DRAFT SUBMISSION</div>
+        <h2 class="section-title entry-hero-title">Populate Your ${esc(s.season)} Death Pool Picks</h2>
+        <p class="section-subtitle entry-hero-subtitle">
           Draft <strong>${required} living celebrities</strong> using live Wikidata age &amp; eligibility verification.
           Entries close and all rosters lock on <strong>Jan 4, ${esc(s.season)} at 11:59 PM COT</strong>.
         </p>
-        <div class="success-banner" style="margin:0.85rem 0 0;background:rgba(245,158,11,0.12);border-color:rgba(251,191,36,0.45);color:#fef3c7">
+        <div class="entry-callout">
           <strong>Start now, finish later:</strong> You don't need all ${required} picks today! You can save a <strong>partial list (1–${required - 1} picks)</strong> at any time and come back later—just select your team name below to add or swap picks until rosters lock on Jan 4. Want to keep your picks hidden from others until Jan 4? Just add an <strong>optional password</strong> below.
         </div>
       </div>
       <div class="countdown-box">
         <div class="countdown-label">Lock Countdown (COT)</div>
         <div class="countdown-value" id="entry-countdown-val">--</div>
-        <div class="stat-row-sub" style="margin-top:0.25rem">${completeCount} complete${draftCount > 0 ? ` · ${draftCount} in progress` : ""}</div>
+        <div class="countdown-sub">${completeCount} complete${draftCount > 0 ? ` · ${draftCount} in progress` : ""}</div>
       </div>
     </div>
 
     <!-- Resume Saved List Bar / Active Cloud Draft Banner -->
-    <div class="card" style="margin-bottom:1.25rem;padding:0.95rem 1.15rem">
+    <div class="card entry-resume-card">
       ${
         loadedFromCloud
-          ? `<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.75rem">
+          ? `<div class="entry-cloud-bar">
                <div>
-                 <span class="archive-pill" style="background:rgba(16,185,129,0.2);border-color:rgba(16,185,129,0.5);color:#6ee7b7">☁️ AUTO-SAVING TO CLOUD</span>
-                 <span style="margin-inline-start:0.5rem;font-size:0.9rem">
+                 <span class="archive-pill entry-cloud-pill">☁️ AUTO-SAVING TO CLOUD</span>
+                 <span class="entry-cloud-meta">
                    <strong>${esc(state.draft.playerName)}</strong>
                    · ${state.draft.isSecret ? "🔒 Secret until Jan 4" : "👁️ Public"}
                  </span>
                </div>
-               <div style="display:flex;flex-wrap:wrap;gap:0.45rem">
+               <div class="entry-cloud-actions">
                  <button type="button" class="btn btn-secondary btn-sm" id="unlink-draft-btn">Switch Team / Start New</button>
                </div>
              </div>`
-          : `<form id="resume-draft-form" style="display:flex;flex-wrap:wrap;align-items:flex-end;gap:0.75rem">
-               <div style="flex:1 1 260px">
-                 <label for="resume-player-select" style="display:block;font-family:var(--font-mono);font-size:0.74rem;letter-spacing:0.08em;color:var(--amber-bright);margin-bottom:0.25rem">
-                   RETURNING? SELECT YOUR TEAM NAME TO CONTINUE A SAVED PARTIAL LIST OR EDIT YOUR PICKS
+          : `<form id="resume-draft-form" class="entry-resume-form">
+               <div class="entry-resume-select-wrap">
+                 <label for="resume-player-select" class="entry-resume-label">
+                   Returning? Select your team name to continue a saved list or edit picks
                  </label>
                  <select id="resume-player-select" class="dp-select">
                    <option value="">${players.length > 0 ? "Select your team / player name…" : "No saved teams yet — start a new list below"}</option>
@@ -2062,8 +2062,8 @@ function renderEntryPortal() {
                      .join("")}
                  </select>
                </div>
-               <div id="resume-pw-wrap" style="flex:0 1 240px" hidden>
-                 <label for="resume-pw-input" style="display:block;font-family:var(--font-mono);font-size:0.72rem;color:var(--text-muted);margin-bottom:0.25rem">OPTIONAL PASSWORD (REQUIRED FOR THIS TEAM)</label>
+               <div id="resume-pw-wrap" class="entry-resume-pw-wrap" hidden>
+                 <label for="resume-pw-input" class="entry-resume-label">Optional Password (Required)</label>
                  <input id="resume-pw-input" type="password" class="dp-input" placeholder="Enter your list password" autocomplete="off" />
                </div>
                <button type="submit" class="btn btn-amber" id="resume-draft-btn"${players.length === 0 ? " disabled" : ""}>Load List</button>
@@ -2073,59 +2073,63 @@ function renderEntryPortal() {
     </div>
 
     <div class="entry-layout">
-      <!-- Left: Player Name + Optional Secret Password + Wikidata Celebrity Search -->
-      <div class="card">
+      <!-- Left: Team Identity & Privacy + Wikidata Celebrity Search -->
+      <div class="card entry-form-card">
         <!-- Honeypot field hidden from assistive tech -->
         <div class="visually-hidden" aria-hidden="true">
           <label for="entry-website">Website</label>
           <input type="text" id="entry-website" name="website" tabindex="-1" autocomplete="off" />
         </div>
 
-        <div class="control-group" style="margin-bottom:1rem">
-          <label for="entry-player-name">Player Name <span aria-hidden="true">*</span></label>
-          <input
-            id="entry-player-name"
-            name="playerName"
-            type="text"
-            class="dp-input"
-            list="returning-players-list"
-            placeholder="e.g. Bill, Aidan, James &amp; Margaret…"
-            value="${esc(state.draft.playerName)}"
-            maxlength="60"
-            required
-            autocomplete="name"
-            ${loadedFromCloud ? "readonly" : ""}
-          />
-          ${loadedFromCloud ? `<span class="form-hint">Editing <strong>${esc(state.draft.playerName)}</strong>'s list (use <em>Switch Team / Start New</em> above to switch).</span>` : ""}
-          <datalist id="returning-players-list">
-            ${suggestions.map((n) => `<option value="${esc(n)}"></option>`).join("")}
-          </datalist>
-        </div>
+        <fieldset class="entry-identity-well">
+          <legend class="entry-well-legend">Team Identity &amp; Privacy</legend>
 
-        <div class="control-group" style="margin-bottom:1.15rem">
-          <label for="entry-optional-password">
-            Optional Password <span style="color:var(--amber-bright);font-weight:400;text-transform:none">(optional — hide list until Jan 4)</span>
-          </label>
-          <div style="display:flex;gap:0.5rem">
+          <div class="control-group entry-field-gap">
+            <label for="entry-player-name">Player Name <span class="entry-required-mark" aria-hidden="true">*</span></label>
             <input
-              id="entry-optional-password"
-              name="optionalPassword"
-              type="password"
+              id="entry-player-name"
+              name="playerName"
+              type="text"
               class="dp-input"
-              placeholder="${state.draft.isSecret ? "Protected with your password" : "Leave blank to skip password"}"
-              value="${esc(state.draft.password || "")}"
-              maxlength="80"
-              autocomplete="new-password"
-              aria-describedby="entry-pw-help"
-              ${state.draft.isSecret ? "readonly" : ""}
+              list="returning-players-list"
+              placeholder="e.g. Bill, Aidan, James &amp; Margaret…"
+              value="${esc(state.draft.playerName)}"
+              maxlength="60"
+              required
+              autocomplete="name"
+              ${loadedFromCloud ? "readonly" : ""}
             />
-            <button type="button" class="btn btn-secondary" id="toggle-entry-pw" aria-pressed="false" aria-label="Show optional password">Show</button>
+            ${loadedFromCloud ? `<span class="form-hint">Editing <strong>${esc(state.draft.playerName)}</strong>'s list (use <em>Switch Team / Start New</em> above to switch).</span>` : ""}
+            <datalist id="returning-players-list">
+              ${suggestions.map((n) => `<option value="${esc(n)}"></option>`).join("")}
+            </datalist>
           </div>
-          <div id="entry-pw-status" style="margin-top:0.45rem;font-size:0.82rem;line-height:1.4"></div>
-          <span id="entry-pw-help" class="form-hint">
-            <strong>Optional:</strong> Only needed if you want to keep your list secret from other players until rosters lock on <strong>Jan 4, ${esc(s.season)}</strong>. Leave blank if you don't mind others seeing your picks (and want to come back later without a password). This password will not be needed during the active season; it is only used to hide entries during pre-season roster population.
-          </span>
-        </div>
+
+          <div class="control-group">
+            <label for="entry-optional-password">
+              Optional Password <span class="entry-label-optional">(optional — hide list until Jan 4)</span>
+            </label>
+            <div class="entry-input-row">
+              <input
+                id="entry-optional-password"
+                name="optionalPassword"
+                type="password"
+                class="dp-input"
+                placeholder="${state.draft.isSecret ? "Protected with your password" : "Leave blank to skip password"}"
+                value="${esc(state.draft.password || "")}"
+                maxlength="80"
+                autocomplete="new-password"
+                aria-describedby="entry-pw-help"
+                ${state.draft.isSecret ? "readonly" : ""}
+              />
+              <button type="button" class="btn btn-secondary" id="toggle-entry-pw" aria-pressed="false" aria-label="Show optional password">Show</button>
+            </div>
+            <div id="entry-pw-status" class="entry-pw-status"></div>
+            <span id="entry-pw-help" class="form-hint">
+              <strong>Optional:</strong> Only needed if you want to keep your list secret from other players until rosters lock on <strong>Jan 4, ${esc(s.season)}</strong>. Leave blank if you don't mind others seeing your picks (and want to come back later without a password). This password will not be needed during the active season; it is only used to hide entries during pre-season roster population.
+            </span>
+          </div>
+        </fieldset>
 
         <search class="celeb-search-panel" aria-labelledby="celeb-lookup-label">
           <form id="entry-search-form" novalidate>
@@ -2147,14 +2151,14 @@ function renderEntryPortal() {
                 enterkeyhint="search"
                 aria-describedby="celeb-lookup-help"
               />
-              <button type="submit" class="btn btn-amber" id="celeb-lookup-btn">Search</button>
+              <button type="submit" class="btn btn-primary" id="celeb-lookup-btn">Search</button>
             </div>
-            <span id="celeb-lookup-help" class="form-hint" style="display:block;margin-top:0.4rem">
+            <span id="celeb-lookup-help" class="form-hint entry-search-hint">
               Start typing to search Wikidata — verifies birth date, age for ${esc(s.season)}, and flags anyone already deceased.
             </span>
           </form>
 
-          <div id="lookup-status" class="form-hint" aria-live="polite" style="margin-top:0.6rem"></div>
+          <div id="lookup-status" class="form-hint entry-lookup-status" aria-live="polite"></div>
           <div id="lookup-results" class="lookup-results"></div>
         </search>
 
@@ -2167,8 +2171,8 @@ function renderEntryPortal() {
 
         ${
           players.length > 0
-            ? `<div style="margin-top:1.25rem;border-top:1px solid var(--border-subtle);padding-top:0.9rem">
-                 <div class="stat-row-sub" style="margin-bottom:0.45rem">${esc(s.season)} ENTRIES SO FAR:</div>
+            ? `<div class="entry-so-far">
+                 <div class="entry-so-far-label">${esc(s.season)} ENTRIES SO FAR:</div>
                  <div class="bonus-chip-row" id="entry-so-far-chips">${players
                    .map((p) => {
                      const lockIcon = p.sealed ? "🔒" : "👁️";
@@ -2183,9 +2187,9 @@ function renderEntryPortal() {
       </div>
 
       <!-- Right: 20-Slot Roster Builder -->
-      <div class="card">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem">
-          <h3 style="margin:0;font-family:var(--font-display);font-size:1.1rem;color:var(--amber-bright)">
+      <div class="card entry-roster-card">
+        <div class="entry-roster-head">
+          <h3 class="entry-roster-title">
             Your ${esc(s.season)} Roster (${count} / ${required})
           </h3>
           ${
@@ -2198,7 +2202,7 @@ function renderEntryPortal() {
           <div class="progress-bar-fill" style="width:${pct}%"></div>
         </div>
 
-        <div id="autosave-status" aria-live="polite" style="margin:0.75rem 0"></div>
+        <div id="autosave-status" aria-live="polite" class="entry-autosave-wrap"></div>
 
         <ol class="draft-slots" id="draft-slots-list">
           ${Array.from({ length: required }, (_, i) => {
@@ -2218,7 +2222,7 @@ function renderEntryPortal() {
           }).join("")}
         </ol>
 
-        <div style="margin-top:1rem;text-align:center">
+        <div class="entry-roster-footer">
           <span class="form-hint">Come back anytime until Jan 4, ${esc(s.season)} 11:59 PM COT — once you reach ${required} picks, your roster is marked complete.</span>
         </div>
       </div>
@@ -2240,17 +2244,21 @@ function renderEntryPortal() {
       state.draft.password = entryPwInput.value;
     }
     if (!entryPwStatus) return;
+    entryPwStatus.classList.remove("is-secret", "is-pending", "is-error");
     if (state.draft.isSecret) {
-      entryPwStatus.innerHTML = `<span style="color:#6ee7b7">🔒 <strong>Hidden on Rosters</strong> — password-protected until Jan 4, ${esc(s.season)}.</span> <button type="button" class="btn btn-secondary btn-sm" id="clear-pw-btn" style="margin-inline-start:0.4rem;padding:0.15rem 0.5rem;font-size:0.75rem">Remove Password</button>`;
+      entryPwStatus.classList.add("is-secret");
+      entryPwStatus.innerHTML = `<span>🔒 <strong>Hidden on Rosters</strong> — password-protected until Jan 4, ${esc(s.season)}.</span> <button type="button" class="btn btn-secondary btn-sm entry-clear-pw-btn" id="clear-pw-btn">Remove Password</button>`;
       entryPwStatus.querySelector("#clear-pw-btn")?.addEventListener("click", () => {
         triggerAutoSave(s.season, { clearPassword: true });
       });
     } else if (pwVal.length >= 3) {
-      entryPwStatus.innerHTML = `<span style="color:#fde68a">🔒 Password set — ${count > 0 ? "saving & hiding your list automatically…" : "your list will be hidden automatically as soon as you add your first pick."}</span>`;
+      entryPwStatus.classList.add("is-pending");
+      entryPwStatus.innerHTML = `<span>🔒 Password set — ${count > 0 ? "saving &amp; hiding your list automatically…" : "your list will be hidden automatically as soon as you add your first pick."}</span>`;
     } else if (pwVal.length > 0) {
-      entryPwStatus.innerHTML = `<span style="color:#fca5a5">⚠️ Password must be at least 3 characters (or leave blank).</span>`;
+      entryPwStatus.classList.add("is-error");
+      entryPwStatus.innerHTML = `<span>⚠️ Password must be at least 3 characters (or leave blank).</span>`;
     } else {
-      entryPwStatus.innerHTML = `<span style="color:var(--text-muted)">👁️ No password set — picks will be visible on Rosters. Enter a password above to automatically hide them until Jan 4.</span>`;
+      entryPwStatus.innerHTML = `<span>👁️ No password set — picks will be visible on Rosters. Enter a password above to automatically hide them until Jan 4.</span>`;
     }
   }
 
