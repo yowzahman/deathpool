@@ -16,7 +16,7 @@ A 100% cloud-native, multi-year Death Pool tracker, **2027 Entry Portal**, histo
 | **Multi-Year Archive** | `public/data/seasons.json` + per-season files (`public/data/2026.json`, `public/data/2027.json`) |
 | **Live 2027 Entries & Admin State** | Cloudflare D1 (`deathpool-db`) — seals all 2027 picks until `Jan 4, 2027 11:59 PM COT` |
 | **Celebrity Lookup** | Live Wikidata + Wikipedia API (`/api/lookup`) verifies birth dates/ages and blocks already-deceased picks |
-| **Automated Reaper Sentinel** | Cloudflare Cron Trigger (`0 */6 * * *`, every 6 hours): auto-confirms deaths via Wikidata `P570` + Wikipedia cross-check (with 1-click Admin Undo), and monitors Google News RSS filtered by **Cloudflare Workers AI** (`@cf/meta/llama-3.1-8b-instruct-fast`) |
+| **Automated Reaper Sentinel** | Cloudflare Cron Trigger (`0 */6 * * *`, every 6 hours): auto-confirms deaths via Wikidata `P570` + Wikipedia cross-check (with 1-click Admin Undo), and monitors Google News RSS filtered by **Cloudflare Workers AI** (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`) |
 
 ---
 

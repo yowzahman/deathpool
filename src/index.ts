@@ -369,19 +369,39 @@ async function buildLiveSeasonPayload(
     }
   }
 
-  const dbSentinel = (sentinelRes.results ?? []).map((ev) => ({
-    id: ev.id,
-    fromDb: true,
-    type: ev.event_type,
-    celebrity: ev.celebrity,
-    canonicalName: ev.canonical_name,
-    player: ev.player_name,
-    timestamp: ev.created_at,
-    displayTime: formatBogotaTimestamp(ev.created_at),
-    message: ev.message,
-    sourceUrl: ev.source_url,
-    sourceTitle: ev.source_title,
-  }));
+  const pickedNames = new Set<string>();
+  const rosterSource = staticRosters
+    ? basePlayers
+    : (players as Array<{ picks?: PlayerPick[] }>);
+  for (const pl of rosterSource) {
+    for (const pk of Array.isArray(pl.picks) ? pl.picks : []) {
+      const canonical = (pk.canonicalName || "").trim().toLowerCase();
+      const display = (pk.displayName || "").trim().toLowerCase();
+      if (canonical) pickedNames.add(canonical);
+      if (display) pickedNames.add(display);
+    }
+  }
+
+  const dbSentinel = (sentinelRes.results ?? [])
+    .filter((ev) => {
+      const canonical = (ev.canonical_name || "").trim().toLowerCase();
+      if (!canonical) return true;
+      const celeb = (ev.celebrity || "").trim().toLowerCase();
+      return pickedNames.has(canonical) || (Boolean(celeb) && pickedNames.has(celeb));
+    })
+    .map((ev) => ({
+      id: ev.id,
+      fromDb: true,
+      type: ev.event_type,
+      celebrity: ev.celebrity,
+      canonicalName: ev.canonical_name,
+      player: ev.player_name,
+      timestamp: ev.created_at,
+      displayTime: formatBogotaTimestamp(ev.created_at),
+      message: ev.message,
+      sourceUrl: ev.source_url,
+      sourceTitle: ev.source_title,
+    }));
 
   const staticSentinel = Array.isArray(base.sentinel)
     ? (base.sentinel as Array<Record<string, unknown>>).map((ev) => ({ ...ev, fromDb: false }))

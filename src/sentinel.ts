@@ -13,18 +13,117 @@ export interface SentinelRunResult {
   newAlerts: Array<{ celebrity: string; message: string; sourceUrl: string | null }>;
 }
 
-interface NewsItem {
+export interface NewsItem {
   title: string;
   link: string;
   pubDate: string;
   source: string;
 }
 
+const SENTINEL_AI_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast" as const;
+
+const SENTINEL_RESPONSE_SCHEMA = {
+  type: "object",
+  properties: {
+    subject_is_target: { type: "boolean" },
+    is_personal_health_or_death: { type: "boolean" },
+    is_breaking_recent_event: { type: "boolean" },
+    relevant: { type: "boolean" },
+    severity: { type: "string", enum: ["death_report", "serious_health", "none"] },
+    headlineIndex: { type: "integer" },
+    summary: { type: "string" },
+  },
+  required: [
+    "subject_is_target",
+    "is_personal_health_or_death",
+    "is_breaking_recent_event",
+    "relevant",
+    "severity",
+    "headlineIndex",
+    "summary",
+  ],
+  additionalProperties: false,
+} as const;
+
 const HEALTH_KEYWORDS =
   /\b(hospitalized|hospitalised|icu|intensive care|critical condition|cancer|stroke|heart attack|cardiac|hospice|surgery|emergency room|life support|coma|tumor|tumour|terminal|illness|health scare|rushed to hospital|died|dead at|passes away|passed away)\b/i;
 
 const NOISE_KEYWORDS =
-  /\b(movie|film|trailer|season \d|episode|box office|netflix|hbo|album|tour dates|soundtrack|lookalike|biopic|character dies|role as|remake|anniversary of)\b/i;
+  /\b(cancer\s+(research|funding|patients?|trials?|treatment|treatments|charity|foundation|center|centre|drugs?|vaccine|vaccines|screening|bill|care|rates?|moonshot)|sued by|lawsuit|employee who died|worker who died|staffer who died|fan who died|co-?star|performed with|worked with|collaborated with|starred with|tribute to|mourns|pays tribute|remembers|reacts to death|on the death of|parody|meme|tweet|twitter|x post|defends|claps back|feud|slams|mocks|jokes?|satire|died laughing|died twice|dying of laughter|movie|film|trailer|season \d|episode|box office|netflix|hbo|album|tour dates|soundtrack|lookalike|biopic|character dies|role as|remake|anniversary of|political loneliness)\b/i;
+
+const LEADING_TITLES = new Set([
+  "king",
+  "queen",
+  "prince",
+  "princess",
+  "pope",
+  "sir",
+  "dr",
+  "ayatollah",
+  "lord",
+  "lady",
+  "president",
+  "senator",
+  "rep",
+  "gov",
+  "governor",
+  "justice",
+]);
+
+const TRAILING_SUFFIXES = new Set(["jr", "sr", "ii", "iii", "iv", "v", "phd", "md", "esq"]);
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function normalizeText(str: string): string {
+  return str
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\b([a-z])\.\s*(?=[a-z]\.)/g, "$1")
+    .replace(/\b([a-z])\.(?=\s|$)/g, "$1")
+    .replace(/['’]s\b/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function stripOutletSuffix(title: string): string {
+  const trimmed = title.trim();
+  const stripped = trimmed.replace(/\s+-\s+[^-]+$/, "").trim();
+  return stripped || trimmed;
+}
+
+export function headlineMentionsCelebrity(title: string, celebrityName: string): boolean {
+  const normTitle = normalizeText(title);
+  const normName = normalizeText(celebrityName);
+  if (!normTitle || !normName) return false;
+
+  const tokens = normName.split(" ").filter(Boolean);
+  while (tokens.length > 1 && LEADING_TITLES.has(tokens[0])) tokens.shift();
+  while (tokens.length > 1 && TRAILING_SUFFIXES.has(tokens[tokens.length - 1])) tokens.pop();
+
+  const coreTokens = tokens.filter((t) => t.length >= 2);
+  if (coreTokens.length === 0) return false;
+
+  const fullCore = coreTokens.join(" ");
+  if (new RegExp(`\\b${escapeRegExp(fullCore)}\\b`).test(normTitle)) {
+    return true;
+  }
+
+  const surname = coreTokens[coreTokens.length - 1];
+  return new RegExp(`\\b${escapeRegExp(surname)}\\b`).test(normTitle);
+}
+
+export function filterCandidateHeadlines(celebrityName: string, items: NewsItem[]): NewsItem[] {
+  return items.filter((it) => {
+    const coreTitle = stripOutletSuffix(it.title);
+    if (!headlineMentionsCelebrity(coreTitle, celebrityName)) return false;
+    if (NOISE_KEYWORDS.test(coreTitle)) return false;
+    return HEALTH_KEYWORDS.test(coreTitle);
+  });
+}
 
 function decodeXmlEntities(str: string): string {
   return str
@@ -63,7 +162,7 @@ async function sha256Hex(input: string): Promise<string> {
 }
 
 async function fetchGoogleNewsHealth(celebrityName: string): Promise<NewsItem[]> {
-  const q = `"${celebrityName}" (hospitalized OR cancer OR "critical condition" OR hospice OR stroke OR "heart attack" OR died OR "passed away") when:7d`;
+  const q = `"${celebrityName}" (hospitalized OR cancer OR "critical condition" OR hospice OR stroke OR "heart attack" OR died OR "passed away") -"cancer research" -"cancer patients" -"clinical trial" when:7d`;
   const url = `https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=en-US&gl=US&ceid=US:en`;
   try {
     const res = await fetch(url, {
@@ -81,102 +180,170 @@ async function fetchGoogleNewsHealth(celebrityName: string): Promise<NewsItem[]>
   }
 }
 
-interface AiAlertAssessment {
+export interface AiAlertAssessment {
   relevant: boolean;
   severity: "death_report" | "serious_health" | "none";
   summary: string;
   headlineIndex: number;
+  chosenItem: NewsItem;
 }
 
-async function evaluateWithWorkersAi(
+function parseJsonObjectFromString(text: string): Record<string, unknown> | null {
+  const jsonMatch = /\{[\s\S]*\}/.exec(text.trim());
+  if (!jsonMatch) return null;
+  try {
+    const parsed = JSON.parse(jsonMatch[0]);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function parseWorkersAiJson(aiRes: unknown): Record<string, unknown> | null {
+  if (typeof aiRes === "string") {
+    return parseJsonObjectFromString(aiRes);
+  }
+  if (!aiRes || typeof aiRes !== "object" || Array.isArray(aiRes)) {
+    return null;
+  }
+
+  const obj = aiRes as {
+    response?: unknown;
+    choices?: Array<{ message?: { content?: unknown } }>;
+  };
+
+  if (obj.response !== undefined && obj.response !== null) {
+    if (typeof obj.response === "object" && !Array.isArray(obj.response)) {
+      return obj.response as Record<string, unknown>;
+    }
+    if (typeof obj.response === "string") {
+      return parseJsonObjectFromString(obj.response);
+    }
+  }
+
+  const choiceContent = obj.choices?.[0]?.message?.content;
+  if (choiceContent !== undefined && choiceContent !== null) {
+    if (typeof choiceContent === "object" && !Array.isArray(choiceContent)) {
+      return choiceContent as Record<string, unknown>;
+    }
+    if (typeof choiceContent === "string") {
+      return parseJsonObjectFromString(choiceContent);
+    }
+  }
+
+  return null;
+}
+
+export async function evaluateWithWorkersAi(
   env: Env,
   celebrityName: string,
   age: number | null,
   items: NewsItem[]
 ): Promise<AiAlertAssessment | null> {
-  const candidateItems = items.filter((it) => {
-    const lower = it.title.toLowerCase();
-    const lastName = celebrityName.split(/\s+/).pop()?.toLowerCase() ?? "";
-    if (lastName.length >= 3 && !lower.includes(lastName)) return false;
-    if (NOISE_KEYWORDS.test(it.title)) return false;
-    return HEALTH_KEYWORDS.test(it.title);
-  });
-
+  const candidateItems = filterCandidateHeadlines(celebrityName, items);
   if (candidateItems.length === 0) return null;
 
-  // Try Cloudflare Workers AI (free tier) to filter hoaxes/noise and craft a clean 1-sentence Sentinel Alert
-  if (env.AI) {
-    try {
-      const headlineList = candidateItems
-        .slice(0, 4)
-        .map((it, idx) => `${idx}. [${it.source || "News"} | ${it.pubDate}] ${it.title}`)
-        .join("\n");
-
-      const prompt = [
-        `You are the Grim News Feed, a factual news monitor tracking real deaths and serious medical/health events for public figures.`,
-        `Subject: ${celebrityName}${age !== null ? ` (age ${age})` : ""}.`,
-        `Recent headlines (last 7 days):`,
-        headlineList,
-        ``,
-        `Rules:`,
-        `- Ignore celebrity death hoaxes unless major outlets are explicitly debunking a viral rumor.`,
-        `- Ignore movie roles, fictional characters, old retrospectives, or unrelated people with a similar name.`,
-        `- Only mark relevant=true if there is a real recent death report, hospitalization, ICU admission, cancer/terminal diagnosis, stroke, heart attack, major surgery, or major public health scare about ${celebrityName}.`,
-        `- Return ONLY valid JSON with no markdown fences: {"relevant":boolean,"severity":"death_report"|"serious_health"|"none","headlineIndex":number,"summary":"One concise factual sentence starting with 'Grim News Feed: '"}`,
-      ].join("\n");
-
-      const aiRes = (await env.AI.run("@cf/meta/llama-3.1-8b-instruct-fast", {
-        messages: [
-          { role: "system", content: "Respond only with compact valid JSON." },
-          { role: "user", content: prompt },
-        ],
-        max_tokens: 180,
-        temperature: 0.1,
-      })) as { response?: string };
-
-      const raw = (aiRes?.response ?? "").trim();
-      const jsonMatch = /\{[\s\S]*\}/.exec(raw);
-      if (jsonMatch) {
-        const parsed = JSON.parse(jsonMatch[0]) as Partial<AiAlertAssessment>;
-        if (parsed.relevant === true && typeof parsed.summary === "string" && parsed.summary.trim().length > 10) {
-          const idx =
-            typeof parsed.headlineIndex === "number" &&
-            parsed.headlineIndex >= 0 &&
-            parsed.headlineIndex < candidateItems.length
-              ? parsed.headlineIndex
-              : 0;
-          const summaryText = parsed.summary.trim().startsWith("Grim News Feed:")
-            ? parsed.summary.trim()
-            : `Grim News Feed: ${parsed.summary.trim()}`;
-          return {
-            relevant: true,
-            severity: parsed.severity === "death_report" ? "death_report" : "serious_health",
-            summary: summaryText,
-            headlineIndex: idx,
-          };
-        }
-        return null;
-      }
-    } catch (err) {
-      console.error(
-        JSON.stringify({
-          message: "workers_ai_sentinel_fallback",
-          celebrity: celebrityName,
-          error: err instanceof Error ? err.message : String(err),
-        })
-      );
-    }
+  if (!env.AI) {
+    console.warn(
+      JSON.stringify({
+        message: "workers_ai_sentinel_skipped",
+        celebrity: celebrityName,
+        reason: "AI binding unavailable",
+      })
+    );
+    return null;
   }
 
-  // Fallback without AI: only alert on strong reputable medical/death headline
-  const top = candidateItems[0];
-  const ageSuffix = age !== null ? ` (${age})` : "";
-  return {
-    relevant: true,
-    severity: /\b(died|dead at|passes away|passed away)\b/i.test(top.title) ? "death_report" : "serious_health",
-    summary: `Grim News Feed: ${celebrityName}${ageSuffix} — ${top.title}`,
-    headlineIndex: 0,
-  };
+  try {
+    const headlineList = candidateItems
+      .slice(0, 4)
+      .map((it, idx) => `${idx}. [${it.source || "News"} | ${it.pubDate}] ${it.title}`)
+      .join("\n");
+
+    const prompt = [
+      `You are the strict filter for the Death Pool Grim News Feed.`,
+      `Target celebrity: ${celebrityName}${age !== null ? ` (age ${age})` : ""}.`,
+      `Candidate headlines (last 7 days):`,
+      headlineList,
+      ``,
+      `Evaluate whether ANY headline should be shown in the feed. Only mark relevant=true if ALL THREE conditions are clearly true:`,
+      `1. subject_is_target: ${celebrityName} personally is the person who died or is experiencing the serious illness/hospitalization. NEVER true if the death/illness happened to someone they worked with, performed with, employed, knew, or reacted to.`,
+      `2. is_personal_health_or_death: The headline reports an actual death or acute serious personal medical crisis (hospitalization, ICU, hospice, coma, life support, stroke, heart attack, new cancer/terminal diagnosis, emergency surgery). NEVER true for politics, policy, cancer research/FDA/government trials, lawsuits, social media drama, parody/jokes/metaphors (e.g. "died twice"), or movie/TV roles.`,
+      `3. is_breaking_recent_event: It reports a new death or active/current medical crisis (e.g. currently hospitalized, just diagnosed, just died). NEVER true for opinion essays, political/legacy profiles, retrospectives, or passing references to an old/already-known diagnosis.`,
+      ``,
+      `Default to relevant=false whenever uncertain.`,
+      `If relevant=true, set headlineIndex to the best matching candidate index (0-${Math.min(candidateItems.length, 4) - 1}), severity to "death_report" or "serious_health", and summary to one concise factual sentence starting with "Grim News Feed: " that explicitly names ${celebrityName}.`,
+      `If relevant=false, set severity="none", headlineIndex=0, and summary="".`,
+    ].join("\n");
+
+    const aiRes = await env.AI.run(SENTINEL_AI_MODEL, {
+      messages: [
+        { role: "system", content: "You are a strict factual news classifier. Return only JSON matching the schema." },
+        { role: "user", content: prompt },
+      ],
+      response_format: {
+        type: "json_schema",
+        json_schema: SENTINEL_RESPONSE_SCHEMA,
+      },
+      max_tokens: 260,
+      temperature: 0,
+    });
+
+    const parsed = parseWorkersAiJson(aiRes);
+    if (!parsed) {
+      console.error(
+        JSON.stringify({
+          message: "workers_ai_sentinel_error",
+          celebrity: celebrityName,
+          error: "Unable to parse JSON object from Workers AI response",
+        })
+      );
+      return null;
+    }
+
+    const severity = parsed.severity;
+    const idx = parsed.headlineIndex;
+    const rawSummary = typeof parsed.summary === "string" ? parsed.summary.trim() : "";
+
+    if (
+      parsed.relevant !== true ||
+      parsed.subject_is_target !== true ||
+      parsed.is_personal_health_or_death !== true ||
+      parsed.is_breaking_recent_event !== true ||
+      (severity !== "death_report" && severity !== "serious_health") ||
+      typeof idx !== "number" ||
+      !Number.isInteger(idx) ||
+      idx < 0 ||
+      idx >= candidateItems.length ||
+      rawSummary.length <= 15 ||
+      !headlineMentionsCelebrity(rawSummary, celebrityName)
+    ) {
+      return null;
+    }
+
+    const summaryText = rawSummary.startsWith("Grim News Feed:")
+      ? rawSummary
+      : `Grim News Feed: ${rawSummary}`;
+
+    return {
+      relevant: true,
+      severity,
+      summary: summaryText,
+      headlineIndex: idx,
+      chosenItem: candidateItems[idx],
+    };
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        message: "workers_ai_sentinel_error",
+        celebrity: celebrityName,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    );
+    return null;
+  }
 }
 
 export async function runSentinelScan(env: Env, season: number): Promise<SentinelRunResult> {
@@ -423,7 +590,32 @@ export async function runSentinelScan(env: Env, season: number): Promise<Sentine
       const assessment = await evaluateWithWorkersAi(env, target.canonicalName, target.age, items);
       if (!assessment || !assessment.relevant) continue;
 
-      const chosen = items[assessment.headlineIndex] ?? items[0];
+      // Deduplicate over a 7-day window (including dismissed rows) to avoid repeating the same story
+      // or re-inserting commissioner-dismissed noise, while still allowing illness -> death escalation.
+      const recent = await env.DB.prepare(
+        `SELECT event_type, message FROM sentinel_events
+         WHERE season = ? AND canonical_name = ? AND created_at >= datetime('now', '-7 days')
+         LIMIT 10`
+      )
+        .bind(season, target.canonicalName)
+        .all<{ event_type: string; message: string }>();
+
+      const recentRows = recent.results ?? [];
+      if (assessment.severity === "serious_health" && recentRows.length > 0) {
+        continue;
+      }
+      if (
+        assessment.severity === "death_report" &&
+        recentRows.some(
+          (r) =>
+            r.event_type === "death" ||
+            /\b(died|dead|passed away|passes away|death)\b/i.test(r.message || "")
+        )
+      ) {
+        continue;
+      }
+
+      const chosen = assessment.chosenItem;
       const dayBucket = new Date().toISOString().slice(0, 10);
       const fp = await sha256Hex(`alert:${season}:${target.canonicalName}:${dayBucket}:${assessment.severity}`);
 

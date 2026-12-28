@@ -31,6 +31,7 @@ Multi-year Death Pool tracker, pre-season Entry Portal, and automated Grim News 
 │   └── 0004_enable_2026_live.sql
 ├── tests/                # Vitest unit tests
 │   ├── scoring.test.ts
+│   ├── sentinel.test.ts
 │   └── wikidata.test.ts
 ├── wrangler.jsonc        # Worker config, bindings, cron trigger & vars
 ├── package.json          # npm scripts & dev dependencies

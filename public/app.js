@@ -46,7 +46,7 @@ const state = {
 };
 
 const DRAFT_STORAGE_KEY = "deathpool_draft_v1_";
-const MARQUEE_PX_PER_SEC = 48;
+const MARQUEE_PX_PER_SEC = 76;
 const MARQUEE_MIN_DURATION_SEC = 18;
 
 // ==================== Safe Escaping & Utilities ====================
