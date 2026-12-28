@@ -1611,50 +1611,29 @@
     {
       "type": "death",
       "celebrity": "Clint Eastwood",
-      "player": "Aidan",
+      "canonicalName": "Clint Eastwood",
+      "player": "Aidan, Bill",
       "timestamp": "2026-12-23T09:01:00-05:00",
       "displayTime": "12/23/2026 09:01 AM",
-      "message": "Clint Eastwood marked as DIED 💀 (Player: Aidan)"
-    },
-    {
-      "type": "death",
-      "celebrity": "Clint Eastwood",
-      "player": "Bill",
-      "timestamp": "2026-12-23T09:00:00-05:00",
-      "displayTime": "12/23/2026 09:00 AM",
-      "message": "Clint Eastwood marked as DIED 💀 (Player: Bill)"
+      "message": "Clint Eastwood declared dead (Age 95) — Picked by: Aidan, Bill"
     },
     {
       "type": "death",
       "celebrity": "Warren Buffett",
-      "player": "Justin",
+      "canonicalName": "Warren Buffett",
+      "player": "Justin, Manuel",
       "timestamp": "2026-12-01T19:22:00-05:00",
       "displayTime": "12/1/2026 07:22 PM",
-      "message": "Warren Buffett marked as DIED 💀 (Player: Justin)"
-    },
-    {
-      "type": "death",
-      "celebrity": "Warren Buffett",
-      "player": "Manuel",
-      "timestamp": "2026-12-01T19:22:00-05:00",
-      "displayTime": "12/1/2026 07:22 PM",
-      "message": "Warren Buffett marked as DIED 💀 (Player: Manuel)"
+      "message": "Warren Buffett declared dead (Age 95) — Picked by: Justin, Manuel"
     },
     {
       "type": "death",
       "celebrity": "Patrick Stewart",
-      "player": "Manuel",
+      "canonicalName": "Patrick Stewart",
+      "player": "Aidan, Manuel",
       "timestamp": "2026-10-29T15:08:00-05:00",
       "displayTime": "10/29/2026 03:08 PM",
-      "message": "Patrick Stewart marked as DIED 💀 (Player: Manuel)"
-    },
-    {
-      "type": "death",
-      "celebrity": "Patrick Stewart",
-      "player": "Aidan",
-      "timestamp": "2026-10-29T15:08:00-05:00",
-      "displayTime": "10/29/2026 03:08 PM",
-      "message": "Patrick Stewart marked as DIED 💀 (Player: Aidan)"
+      "message": "Patrick Stewart declared dead (Age 85) — Picked by: Aidan, Manuel"
     },
     {
       "type": "alert",
@@ -1682,83 +1661,39 @@
     },
     {
       "type": "death",
-      "celebrity": "Khamenei, leader of Iran",
-      "player": "Tonya",
-      "timestamp": "2026-02-28T15:36:00-05:00",
-      "displayTime": "2/28/2026 03:36 PM",
-      "message": "Khamenei, leader of Iran marked as DIED 💀 (Player: Tonya)"
-    },
-    {
-      "type": "death",
-      "celebrity": "Ayatollah Khamenei",
-      "player": "Bill",
-      "timestamp": "2026-02-28T15:36:00-05:00",
-      "displayTime": "2/28/2026 03:36 PM",
-      "message": "Ayatollah Khamenei marked as DIED 💀 (Player: Bill)"
-    },
-    {
-      "type": "death",
       "celebrity": "Ayatollah Ali Khamenei",
-      "player": "Manuel",
+      "canonicalName": "Ayatollah Ali Khamenei",
+      "player": "Aidan, Bill, Manuel, Tonya",
       "timestamp": "2026-02-28T15:36:00-05:00",
       "displayTime": "2/28/2026 03:36 PM",
-      "message": "Ayatollah Ali Khamenei marked as DIED 💀 (Player: Manuel)"
-    },
-    {
-      "type": "death",
-      "celebrity": "Ayatollah Ali Khamenei",
-      "player": "Aidan",
-      "timestamp": "2026-02-28T15:36:00-05:00",
-      "displayTime": "2/28/2026 03:36 PM",
-      "message": "Ayatollah Ali Khamenei marked as DIED 💀 (Player: Aidan)"
+      "message": "Ayatollah Ali Khamenei declared dead (Age 86) — Picked by: Aidan, Bill, Manuel, Tonya"
     },
     {
       "type": "death",
       "celebrity": "Eric Dane",
-      "player": "Manuel",
+      "canonicalName": "Eric Dane",
+      "player": "Aidan, Erica, Manuel",
       "timestamp": "2026-02-19T21:52:00-05:00",
       "displayTime": "2/19/2026 09:52 PM",
-      "message": "Eric Dane marked as DIED 💀 (Player: Manuel)"
-    },
-    {
-      "type": "death",
-      "celebrity": "Eric Dane",
-      "player": "Aidan",
-      "timestamp": "2026-02-19T21:52:00-05:00",
-      "displayTime": "2/19/2026 09:52 PM",
-      "message": "Eric Dane marked as DIED 💀 (Player: Aidan)"
-    },
-    {
-      "type": "death",
-      "celebrity": "Eric Dane",
-      "player": "Erica",
-      "timestamp": "2026-02-19T21:52:00-05:00",
-      "displayTime": "2/19/2026 09:52 PM",
-      "message": "Eric Dane marked as DIED 💀 (Player: Erica)"
+      "message": "Eric Dane declared dead (Age 53) — Picked by: Aidan, Erica, Manuel"
     },
     {
       "type": "death",
       "celebrity": "Jesse Jackson",
+      "canonicalName": "Jesse Jackson",
       "player": "James & Margaret",
       "timestamp": "2026-02-19T18:22:00-05:00",
       "displayTime": "2/19/2026 06:22 PM",
-      "message": "Jesse Jackson marked as DIED 💀 (Player: James & Margaret)"
+      "message": "Jesse Jackson declared dead (Age 84) — Picked by: James & Margaret"
     },
     {
       "type": "death",
       "celebrity": "James Van Der Beek",
-      "player": "Aidan",
+      "canonicalName": "James Van Der Beek",
+      "player": "Aidan, James & Margaret, Tonya",
       "timestamp": "2026-02-11T16:08:00-05:00",
       "displayTime": "2/11/2026 04:08 PM",
-      "message": "James Van Der Beek marked as DIED 💀 (Player: Aidan)"
-    },
-    {
-      "type": "death",
-      "celebrity": "James Van Der Beek",
-      "player": "Tonya",
-      "timestamp": "2026-02-11T16:08:00-05:00",
-      "displayTime": "2/11/2026 04:08 PM",
-      "message": "James Van Der Beek marked as DIED 💀 (Player: Tonya)"
+      "message": "James Van Der Beek declared dead (Age 48) — Picked by: Aidan, James & Margaret, Tonya"
     }
   ]
 }

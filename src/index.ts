@@ -8,7 +8,7 @@ import {
   type PlayerPick,
   type SeasonData,
 } from "./scoring";
-import { runSentinelScan } from "./sentinel";
+import { consolidateDeathEvents, formatDeathFeedMessage, runSentinelScan } from "./sentinel";
 import { searchCelebrities } from "./wikidata";
 
 type WorkerEnv = Env & {
@@ -370,15 +370,39 @@ async function buildLiveSeasonPayload(
   }
 
   const pickedNames = new Set<string>();
+  const rosterLookup = new Map<string, { canonicalName: string; players: string[]; ageAtDeath?: number | null }>();
   const rosterSource = staticRosters
     ? basePlayers
-    : (players as Array<{ picks?: PlayerPick[] }>);
+    : (players as Array<{ name?: string; picks?: PlayerPick[] }>);
   for (const pl of rosterSource) {
+    const playerName = (pl.name || "").trim();
     for (const pk of Array.isArray(pl.picks) ? pl.picks : []) {
-      const canonical = (pk.canonicalName || "").trim().toLowerCase();
+      const canonicalRaw = (pk.canonicalName || pk.displayName || "").trim();
+      const canonical = canonicalRaw.toLowerCase();
       const display = (pk.displayName || "").trim().toLowerCase();
       if (canonical) pickedNames.add(canonical);
       if (display) pickedNames.add(display);
+
+      if (canonicalRaw) {
+        const celebRec = celebrities[canonicalRaw] ?? celebrities[pk.displayName || ""];
+        const ageAtDeath =
+          typeof celebRec?.ageAtDeath === "number" && Number.isFinite(celebRec.ageAtDeath)
+            ? celebRec.ageAtDeath
+            : null;
+        let entry = rosterLookup.get(canonical);
+        if (!entry) {
+          entry = { canonicalName: canonicalRaw, players: [], ageAtDeath };
+          rosterLookup.set(canonical, entry);
+        } else if (entry.ageAtDeath === null && ageAtDeath !== null) {
+          entry.ageAtDeath = ageAtDeath;
+        }
+        if (playerName && !entry.players.includes(playerName)) {
+          entry.players.push(playerName);
+        }
+        if (display && display !== canonical) {
+          rosterLookup.set(display, entry);
+        }
+      }
     }
   }
 
@@ -404,9 +428,16 @@ async function buildLiveSeasonPayload(
     }));
 
   const staticSentinel = Array.isArray(base.sentinel)
-    ? (base.sentinel as Array<Record<string, unknown>>).map((ev) => ({ ...ev, fromDb: false }))
+    ? (base.sentinel as Array<{
+        type?: string;
+        celebrity?: string | null;
+        canonicalName?: string | null;
+        player?: string | null;
+        message?: string;
+      }>).map((ev) => ({ ...ev, fromDb: false }))
     : [];
-  const sentinel = staticRosters ? [...dbSentinel, ...staticSentinel] : dbSentinel;
+  const rawSentinel = staticRosters ? [...dbSentinel, ...staticSentinel] : dbSentinel;
+  const sentinel = consolidateDeathEvents(rawSentinel, rosterLookup);
 
   const hasSecretEntries = players.some((p) => p.sealed === true);
   const allSealed = !revealPicks && (players.length === 0 || players.every((p) => p.sealed === true));
@@ -1053,27 +1084,44 @@ export default {
             }
           }
 
-          for (const row of rosterList) {
-            if (row.picks.some((p) => (p.canonicalName || p.displayName).toLowerCase() === canonicalName.toLowerCase())) {
-              const fp = `manual-death:${season}:${canonicalName.toLowerCase()}:${row.playerName.toLowerCase()}`;
-              await env.DB.prepare(
-                `INSERT INTO sentinel_events
-                 (id, season, event_type, celebrity, canonical_name, player_name, message, fingerprint, dismissed, created_at)
-                 VALUES (?, ?, 'death', ?, ?, ?, ?, ?, 0, ?)
-                 ON CONFLICT(season, fingerprint) WHERE fingerprint IS NOT NULL DO UPDATE SET dismissed = 0, created_at = excluded.created_at`
-              )
-                .bind(
-                  crypto.randomUUID(),
-                  season,
-                  canonicalName,
-                  canonicalName,
-                  row.playerName,
-                  `${canonicalName} marked as DIED 💀 (Player: ${row.playerName})`,
-                  fp,
-                  nowIso
+          const affectedPlayers = Array.from(
+            new Set(
+              rosterList
+                .filter((row) =>
+                  row.picks.some(
+                    (p) =>
+                      (p.canonicalName || p.displayName || "").trim().toLowerCase() === canonicalName.toLowerCase() ||
+                      (p.displayName || "").trim().toLowerCase() === canonicalName.toLowerCase()
+                  )
                 )
-                .run();
-            }
+                .map((row) => row.playerName.trim())
+                .filter(Boolean)
+            )
+          ).sort((a, b) => a.localeCompare(b));
+
+          if (affectedPlayers.length > 0) {
+            const fp = `manual-death:${season}:${canonicalName.toLowerCase()}`;
+            await env.DB.prepare(
+              `INSERT INTO sentinel_events
+               (id, season, event_type, celebrity, canonical_name, player_name, message, fingerprint, dismissed, created_at)
+               VALUES (?, ?, 'death', ?, ?, ?, ?, ?, 0, ?)
+               ON CONFLICT(season, fingerprint) WHERE fingerprint IS NOT NULL DO UPDATE SET
+                 player_name = excluded.player_name,
+                 message = excluded.message,
+                 dismissed = 0,
+                 created_at = excluded.created_at`
+            )
+              .bind(
+                crypto.randomUUID(),
+                season,
+                canonicalName,
+                canonicalName,
+                affectedPlayers.join(", ") || null,
+                formatDeathFeedMessage(canonicalName, affectedPlayers, Math.round(body.ageAtDeath)),
+                fp,
+                nowIso
+              )
+              .run();
           }
 
           return json({ ok: true, canonicalName, deathDate, ageAtDeath: Math.round(body.ageAtDeath) });

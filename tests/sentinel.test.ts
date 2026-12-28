@@ -3,6 +3,8 @@ import {
   stripOutletSuffix,
   headlineMentionsCelebrity,
   filterCandidateHeadlines,
+  formatDeathFeedMessage,
+  consolidateDeathEvents,
   parseWorkersAiJson,
   evaluateWithWorkersAi,
   type NewsItem,
@@ -204,5 +206,129 @@ describe("evaluateWithWorkersAi", () => {
     } as unknown as Env;
 
     expect(await evaluateWithWorkersAi(env, "Mitch McConnell", 83, [mitchHeadline])).toBeNull();
+  });
+});
+
+describe("formatDeathFeedMessage", () => {
+  it("formats single, multiple (including ampersand names), deduplicated, and ageless entries", () => {
+    expect(formatDeathFeedMessage("Jesse Jackson", ["James & Margaret"], 84)).toBe(
+      "Jesse Jackson declared dead (Age 84) — Picked by: James & Margaret"
+    );
+    expect(
+      formatDeathFeedMessage("James Van Der Beek", ["Tonya", "Aidan", "James & Margaret", "Aidan"], 48)
+    ).toBe("James Van Der Beek declared dead (Age 48) — Picked by: Aidan, James & Margaret, Tonya");
+    expect(formatDeathFeedMessage("Clint Eastwood", ["Bill", "Aidan"], null)).toBe(
+      "Clint Eastwood declared dead — Picked by: Aidan, Bill"
+    );
+    expect(formatDeathFeedMessage("Nobody Picked", [], 70)).toBe("Nobody Picked declared dead (Age 70)");
+  });
+});
+
+describe("consolidateDeathEvents", () => {
+  it("collapses duplicate per-player deaths and alias names while preserving order with alerts", () => {
+    const lookup = new Map([
+      [
+        "ayatollah ali khamenei",
+        { canonicalName: "Ayatollah Ali Khamenei", players: ["Aidan", "Bill", "Manuel", "Tonya"], ageAtDeath: 86 },
+      ],
+      [
+        "ayatollah khamenei",
+        { canonicalName: "Ayatollah Ali Khamenei", players: ["Aidan", "Bill", "Manuel", "Tonya"], ageAtDeath: 86 },
+      ],
+      [
+        "khamenei, leader of iran",
+        { canonicalName: "Ayatollah Ali Khamenei", players: ["Aidan", "Bill", "Manuel", "Tonya"], ageAtDeath: 86 },
+      ],
+      ["clint eastwood", { canonicalName: "Clint Eastwood", players: ["Aidan", "Bill"], ageAtDeath: 95 }],
+    ]);
+
+    const events = [
+      {
+        type: "death",
+        celebrity: "Clint Eastwood",
+        player: "Aidan",
+        timestamp: "2026-12-23T09:01:00-05:00",
+        message: "Clint Eastwood marked as DIED (Player: Aidan)",
+      },
+      {
+        type: "death",
+        celebrity: "Clint Eastwood",
+        player: "Bill",
+        timestamp: "2026-12-23T09:00:00-05:00",
+        message: "Clint Eastwood marked as DIED (Player: Bill)",
+      },
+      {
+        type: "alert",
+        celebrity: "Mitch McConnell",
+        player: null,
+        timestamp: "2026-12-27T00:00:24Z",
+        message: "Grim News Feed: Mitch McConnell remains hospitalized.",
+      },
+      {
+        type: "death",
+        celebrity: "Khamenei, leader of Iran",
+        player: "Tonya",
+        timestamp: "2026-02-28T15:36:00-05:00",
+        message: "Khamenei, leader of Iran marked as DIED (Player: Tonya)",
+      },
+      {
+        type: "death",
+        celebrity: "Ayatollah Khamenei",
+        player: "Bill",
+        timestamp: "2026-02-28T15:36:00-05:00",
+        message: "Ayatollah Khamenei marked as DIED (Player: Bill)",
+      },
+      {
+        type: "death",
+        celebrity: "Ayatollah Ali Khamenei",
+        player: "Manuel",
+        timestamp: "2026-02-28T15:36:00-05:00",
+        message: "Ayatollah Ali Khamenei marked as DIED (Player: Manuel)",
+      },
+      {
+        type: "death",
+        celebrity: "Ayatollah Ali Khamenei",
+        player: "Aidan",
+        timestamp: "2026-02-28T15:36:00-05:00",
+        message: "Ayatollah Ali Khamenei marked as DIED (Player: Aidan)",
+      },
+    ];
+
+    const out = consolidateDeathEvents(events, lookup);
+    expect(out).toHaveLength(3);
+    expect(out[0]).toMatchObject({
+      type: "death",
+      celebrity: "Clint Eastwood",
+      canonicalName: "Clint Eastwood",
+      player: "Aidan, Bill",
+      message: "Clint Eastwood declared dead (Age 95) — Picked by: Aidan, Bill",
+    });
+    expect(out[1]).toEqual(events[2]);
+    expect(out[2]).toMatchObject({
+      type: "death",
+      celebrity: "Ayatollah Ali Khamenei",
+      canonicalName: "Ayatollah Ali Khamenei",
+      player: "Aidan, Bill, Manuel, Tonya",
+      message: "Ayatollah Ali Khamenei declared dead (Age 86) — Picked by: Aidan, Bill, Manuel, Tonya",
+    });
+  });
+
+  it("extracts age from legacy message when roster lookup is absent", () => {
+    const out = consolidateDeathEvents([
+      {
+        type: "death",
+        celebrity: "Jane Doe",
+        player: "Bob",
+        message: "Jane Doe auto-confirmed DIED via Wikidata/Wikipedia (Age 77, Player: Bob)",
+      },
+      {
+        type: "death",
+        celebrity: "Jane Doe",
+        player: "Alice",
+        message: "Jane Doe auto-confirmed DIED via Wikidata/Wikipedia (Age 77, Player: Alice)",
+      },
+    ]);
+    expect(out).toHaveLength(1);
+    expect(out[0].message).toBe("Jane Doe declared dead (Age 77) — Picked by: Alice, Bob");
   });
 });

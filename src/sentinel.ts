@@ -125,6 +125,102 @@ export function filterCandidateHeadlines(celebrityName: string, items: NewsItem[
   });
 }
 
+export interface DeathRosterLookupEntry {
+  canonicalName: string;
+  players: string[];
+  ageAtDeath?: number | null;
+}
+
+export function formatDeathFeedMessage(
+  celebrityName: string,
+  players: string[],
+  ageAtDeath?: number | null
+): string {
+  const uniquePlayers = Array.from(new Set(players.map((p) => p.trim()).filter(Boolean))).sort((a, b) =>
+    a.localeCompare(b)
+  );
+  const agePart =
+    typeof ageAtDeath === "number" && Number.isFinite(ageAtDeath) ? ` (Age ${Math.round(ageAtDeath)})` : "";
+  const playersPart = uniquePlayers.length > 0 ? ` — Picked by: ${uniquePlayers.join(", ")}` : "";
+  return `${celebrityName} declared dead${agePart}${playersPart}`;
+}
+
+export function consolidateDeathEvents<
+  T extends {
+    type?: string;
+    celebrity?: string | null;
+    canonicalName?: string | null;
+    player?: string | null;
+    message?: string;
+  },
+>(events: T[], rosterLookup?: Map<string, DeathRosterLookupEntry>): T[] {
+  const output: T[] = [];
+  const deathEntries = new Map<
+    string,
+    { index: number; canonicalName: string; players: Set<string>; ageAtDeath: number | null }
+  >();
+
+  for (const ev of events) {
+    if (ev.type !== "death") {
+      output.push(ev);
+      continue;
+    }
+
+    const rawName = (ev.canonicalName || ev.celebrity || "").trim();
+    const info = rosterLookup?.get(rawName.toLowerCase());
+    const canonicalName = info?.canonicalName || rawName;
+    const key = canonicalName.toLowerCase();
+
+    const parsedAgeMatch = /\(Age\s+(\d+)\b/i.exec(ev.message || "");
+    const extractedAge = parsedAgeMatch ? Number(parsedAgeMatch[1]) : null;
+    const resolvedAge =
+      typeof info?.ageAtDeath === "number" && Number.isFinite(info.ageAtDeath)
+        ? info.ageAtDeath
+        : extractedAge;
+
+    let entry = deathEntries.get(key);
+    if (!entry) {
+      entry = {
+        index: output.length,
+        canonicalName,
+        players: new Set<string>(),
+        ageAtDeath: resolvedAge,
+      };
+      deathEntries.set(key, entry);
+      output.push({ ...ev });
+    } else if (entry.ageAtDeath === null && resolvedAge !== null) {
+      entry.ageAtDeath = resolvedAge;
+    }
+
+    if (typeof ev.player === "string" && ev.player.trim()) {
+      for (const p of ev.player.split(/,\s*/)) {
+        const trimmed = p.trim();
+        if (trimmed) entry.players.add(trimmed);
+      }
+    }
+    if (info?.players) {
+      for (const p of info.players) {
+        const trimmed = p.trim();
+        if (trimmed) entry.players.add(trimmed);
+      }
+    }
+  }
+
+  for (const entry of deathEntries.values()) {
+    const sortedPlayers = Array.from(entry.players).sort((a, b) => a.localeCompare(b));
+    const current = output[entry.index];
+    output[entry.index] = {
+      ...current,
+      celebrity: entry.canonicalName,
+      canonicalName: entry.canonicalName,
+      player: sortedPlayers.join(", ") || null,
+      message: formatDeathFeedMessage(entry.canonicalName, sortedPlayers, entry.ageAtDeath),
+    };
+  }
+
+  return output;
+}
+
 function decodeXmlEntities(str: string): string {
   return str
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
@@ -521,26 +617,27 @@ export async function runSentinelScan(env: Env, season: number): Promise<Sentine
           )
           .run();
 
-        for (const player of target.players) {
-          const fp = await sha256Hex(`death:${season}:${target.canonicalName}:${player}`);
-          await env.DB.prepare(
-            `INSERT OR IGNORE INTO sentinel_events
-             (id, season, event_type, celebrity, canonical_name, player_name, message, source_url, source_title, fingerprint, created_at)
-             VALUES (?, ?, 'death', ?, ?, ?, ?, ?, 'Wikipedia / Wikidata Auto-Confirmed', ?, ?)`
+        const sortedPlayers = Array.from(new Set(target.players.map((p) => p.trim()).filter(Boolean))).sort((a, b) =>
+          a.localeCompare(b)
+        );
+        const fp = await sha256Hex(`death:${season}:${target.canonicalName}`);
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO sentinel_events
+           (id, season, event_type, celebrity, canonical_name, player_name, message, source_url, source_title, fingerprint, created_at)
+           VALUES (?, ?, 'death', ?, ?, ?, ?, ?, 'Wikipedia / Wikidata Auto-Confirmed', ?, ?)`
+        )
+          .bind(
+            crypto.randomUUID(),
+            season,
+            target.canonicalName,
+            target.canonicalName,
+            sortedPlayers.join(", ") || null,
+            formatDeathFeedMessage(target.canonicalName, sortedPlayers, ageAtDeath),
+            check.wikipediaUrl,
+            fp,
+            new Date().toISOString()
           )
-            .bind(
-              crypto.randomUUID(),
-              season,
-              target.canonicalName,
-              target.canonicalName,
-              player,
-              `${target.canonicalName} auto-confirmed DIED 💀 via Wikidata/Wikipedia (Age ${ageAtDeath}, Player: ${player})`,
-              check.wikipediaUrl,
-              fp,
-              new Date().toISOString()
-            )
-            .run();
-        }
+          .run();
 
         newDeaths.push({ celebrity: target.canonicalName, deathDate: check.deathDate, ageAtDeath });
         knownDeathOrUndone.add(target.canonicalName);

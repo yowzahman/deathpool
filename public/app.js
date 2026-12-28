@@ -645,6 +645,97 @@ function syncMarqueeTiming() {
   }
 }
 
+function getConsolidatedSentinelEvents(s) {
+  const events = s?.sentinel || [];
+  const rosterLookup = new Map();
+  for (const pl of s?.players || []) {
+    const playerName = (pl?.name || "").trim();
+    for (const pk of Array.isArray(pl?.picks) ? pl.picks : []) {
+      const canonicalRaw = (pk?.canonicalName || pk?.displayName || "").trim();
+      const canonical = canonicalRaw.toLowerCase();
+      const display = (pk?.displayName || "").trim().toLowerCase();
+      if (!canonicalRaw) continue;
+      const rec = s?.celebrities?.[canonicalRaw] || s?.celebrities?.[pk?.displayName || ""];
+      const ageAtDeath =
+        typeof rec?.ageAtDeath === "number" && Number.isFinite(rec.ageAtDeath) ? rec.ageAtDeath : null;
+      let entry = rosterLookup.get(canonical);
+      if (!entry) {
+        entry = { canonicalName: canonicalRaw, players: [], ageAtDeath };
+        rosterLookup.set(canonical, entry);
+      } else if (entry.ageAtDeath === null && ageAtDeath !== null) {
+        entry.ageAtDeath = ageAtDeath;
+      }
+      if (playerName && !entry.players.includes(playerName)) {
+        entry.players.push(playerName);
+      }
+      if (display && display !== canonical) {
+        rosterLookup.set(display, entry);
+      }
+    }
+  }
+
+  const output = [];
+  const deathEntries = new Map();
+  for (const ev of events) {
+    if (ev.type !== "death") {
+      output.push(ev);
+      continue;
+    }
+    const rawName = String(ev.canonicalName || ev.celebrity || "").trim();
+    const info = rosterLookup.get(rawName.toLowerCase());
+    const canonicalName = info?.canonicalName || rawName;
+    const key = canonicalName.toLowerCase();
+    const parsedAgeMatch = /\(Age\s+(\d+)\b/i.exec(ev.message || "");
+    const extractedAge = parsedAgeMatch ? Number(parsedAgeMatch[1]) : null;
+    const resolvedAge = info?.ageAtDeath ?? extractedAge;
+
+    let entry = deathEntries.get(key);
+    if (!entry) {
+      entry = {
+        index: output.length,
+        canonicalName,
+        players: new Set(),
+        ageAtDeath: resolvedAge,
+      };
+      deathEntries.set(key, entry);
+      output.push({ ...ev });
+    } else if (entry.ageAtDeath === null && resolvedAge !== null) {
+      entry.ageAtDeath = resolvedAge;
+    }
+
+    if (typeof ev.player === "string" && ev.player.trim()) {
+      for (const p of ev.player.split(/,\s*/)) {
+        const trimmed = p.trim();
+        if (trimmed) entry.players.add(trimmed);
+      }
+    }
+    if (info?.players) {
+      for (const p of info.players) {
+        const trimmed = p.trim();
+        if (trimmed) entry.players.add(trimmed);
+      }
+    }
+  }
+
+  for (const entry of deathEntries.values()) {
+    const sortedPlayers = Array.from(entry.players).sort((a, b) => a.localeCompare(b));
+    const agePart =
+      typeof entry.ageAtDeath === "number" && Number.isFinite(entry.ageAtDeath)
+        ? ` (Age ${Math.round(entry.ageAtDeath)})`
+        : "";
+    const playersPart = sortedPlayers.length > 0 ? ` — Picked by: ${sortedPlayers.join(", ")}` : "";
+    output[entry.index] = {
+      ...output[entry.index],
+      celebrity: entry.canonicalName,
+      canonicalName: entry.canonicalName,
+      player: sortedPlayers.join(", ") || null,
+      message: `${entry.canonicalName} declared dead${agePart}${playersPart}`,
+    };
+  }
+
+  return output;
+}
+
 function renderMarquee() {
   const track = document.getElementById("marquee-track");
   if (!track) return;
@@ -663,7 +754,7 @@ function renderMarquee() {
     }
   }
 
-  for (const ev of (s?.sentinel || []).slice(0, 8)) {
+  for (const ev of getConsolidatedSentinelEvents(s).slice(0, 8)) {
     const prefix = ev.type === "death" ? "💀" : "⚡";
     const cleanMsg = String(ev.message || "").replace(/^Grim News Feed:\s*/i, "").trim();
     items.push({
@@ -1329,7 +1420,7 @@ function renderSentinel() {
   const s = state.seasonData;
   if (!s) return;
 
-  const allEvents = s.sentinel || [];
+  const allEvents = getConsolidatedSentinelEvents(s);
   const filtered = allEvents.filter((ev) => {
     if (state.sentinelFilter === "DEATH") return ev.type === "death";
     if (state.sentinelFilter === "ALERT") return ev.type === "alert";
