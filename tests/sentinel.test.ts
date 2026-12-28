@@ -5,6 +5,7 @@ import {
   filterCandidateHeadlines,
   formatDeathFeedMessage,
   consolidateDeathEvents,
+  filterRecentSentinelEvents,
   parseWorkersAiJson,
   evaluateWithWorkersAi,
   type NewsItem,
@@ -330,5 +331,25 @@ describe("consolidateDeathEvents", () => {
     ]);
     expect(out).toHaveLength(1);
     expect(out[0].message).toBe("Jane Doe declared dead (Age 77) — Picked by: Alice, Bob");
+  });
+});
+
+describe("filterRecentSentinelEvents", () => {
+  it("keeps only entries strictly less than 3 months old", () => {
+    const nowMs = Date.parse("2026-12-28T16:00:00Z");
+    const events = [
+      { id: "mitch", timestamp: "2026-12-27T00:00:24Z" },
+      { id: "patrick", timestamp: "2026-10-29T15:08:00-05:00" },
+      { id: "edge-in", timestamp: "2026-09-28T16:00:01Z" },
+      { id: "edge-exact", timestamp: "2026-09-28T16:00:00Z" },
+      { id: "april", timestamp: "2026-04-12T03:00:00-05:00" },
+      { id: "invalid", timestamp: "" },
+    ];
+
+    expect(filterRecentSentinelEvents(events, nowMs).map((e) => e.id)).toEqual([
+      "mitch",
+      "patrick",
+      "edge-in",
+    ]);
   });
 });

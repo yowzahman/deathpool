@@ -221,6 +221,24 @@ export function consolidateDeathEvents<
   return output;
 }
 
+export function getThreeMonthCutoffMs(nowMs = Date.now()): number {
+  const cutoff = new Date(nowMs);
+  cutoff.setUTCMonth(cutoff.getUTCMonth() - 3);
+  return cutoff.getTime();
+}
+
+export function filterRecentSentinelEvents<
+  T extends { timestamp?: string | null; displayTime?: string | null },
+>(events: T[], nowMs = Date.now()): T[] {
+  const cutoffMs = getThreeMonthCutoffMs(nowMs);
+  return events.filter((ev) => {
+    const raw = ev.timestamp || ev.displayTime || "";
+    const parsedMs = Date.parse(raw);
+    if (!Number.isFinite(parsedMs)) return false;
+    return parsedMs > cutoffMs;
+  });
+}
+
 function decodeXmlEntities(str: string): string {
   return str
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")

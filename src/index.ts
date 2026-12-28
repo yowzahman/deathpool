@@ -8,7 +8,12 @@ import {
   type PlayerPick,
   type SeasonData,
 } from "./scoring";
-import { consolidateDeathEvents, formatDeathFeedMessage, runSentinelScan } from "./sentinel";
+import {
+  consolidateDeathEvents,
+  filterRecentSentinelEvents,
+  formatDeathFeedMessage,
+  runSentinelScan,
+} from "./sentinel";
 import { searchCelebrities } from "./wikidata";
 
 type WorkerEnv = Env & {
@@ -433,11 +438,16 @@ async function buildLiveSeasonPayload(
         celebrity?: string | null;
         canonicalName?: string | null;
         player?: string | null;
+        timestamp?: string | null;
+        displayTime?: string | null;
         message?: string;
       }>).map((ev) => ({ ...ev, fromDb: false }))
     : [];
   const rawSentinel = staticRosters ? [...dbSentinel, ...staticSentinel] : dbSentinel;
-  const sentinel = consolidateDeathEvents(rawSentinel, rosterLookup);
+  const consolidatedSentinel = consolidateDeathEvents(rawSentinel, rosterLookup);
+  const sentinel = includeAdminDetails
+    ? consolidatedSentinel
+    : filterRecentSentinelEvents(consolidatedSentinel);
 
   const hasSecretEntries = players.some((p) => p.sealed === true);
   const allSealed = !revealPicks && (players.length === 0 || players.every((p) => p.sealed === true));

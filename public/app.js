@@ -646,7 +646,14 @@ function syncMarqueeTiming() {
 }
 
 function getConsolidatedSentinelEvents(s) {
-  const events = s?.sentinel || [];
+  const cutoffDate = new Date();
+  cutoffDate.setUTCMonth(cutoffDate.getUTCMonth() - 3);
+  const cutoffMs = cutoffDate.getTime();
+  const events = (s?.sentinel || []).filter((ev) => {
+    const raw = ev?.timestamp || ev?.displayTime || "";
+    const parsedMs = Date.parse(raw);
+    return Number.isFinite(parsedMs) && parsedMs > cutoffMs;
+  });
   const rosterLookup = new Map();
   for (const pl of s?.players || []) {
     const playerName = (pl?.name || "").trim();
