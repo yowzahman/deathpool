@@ -120,12 +120,13 @@ textarea {
   background: rgba(9, 13, 28, 0.94);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid rgba(220, 38, 38, 0.35);
-  height: 38px;
+  height: 41px;
   overflow: hidden;
 }
 
 .marquee-badge {
   flex: none;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   gap: 0.45rem;
@@ -146,7 +147,6 @@ textarea {
   border-radius: 999px;
   background: #ef4444;
   box-shadow: 0 0 10px #ef4444;
-  animation: pulse-glow 1.6s ease-in-out infinite;
 }
 
 @keyframes pulse-glow {
@@ -156,25 +156,36 @@ textarea {
 
 .marquee-viewport {
   flex: 1;
-  overflow: hidden;
+  min-width: 0;
+  overflow-x: auto;
   position: relative;
+  padding-inline: 1rem;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(220, 38, 38, 0.45) transparent;
 }
 
 .marquee-track {
   display: inline-flex;
   align-items: center;
   white-space: nowrap;
-  gap: 3rem;
-  padding-inline: 1.5rem;
   font-family: var(--font-mono);
-  font-size: 0.8rem;
-  letter-spacing: 0.04em;
-  color: var(--text-secondary);
-  animation: marquee-scroll 38s linear infinite;
+  font-size: 0.85rem;
+  letter-spacing: 0.02em;
+  color: var(--text-primary);
+  --marquee-gap: 2.75rem;
 }
 
-.marquee-bar:hover .marquee-track {
-  animation-play-state: paused;
+.marquee-group {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: var(--marquee-gap);
+  padding-inline-end: var(--marquee-gap);
+}
+
+.marquee-group[aria-hidden="true"],
+.marquee-filler {
+  display: none;
 }
 
 .marquee-item {
@@ -187,25 +198,123 @@ textarea {
   color: #fca5a5;
 }
 
+.marquee-time {
+  color: var(--text-muted);
+  font-size: 0.78rem;
+}
+
+.marquee-text {
+  color: var(--text-primary);
+}
+
 .marquee-sep {
   color: var(--crimson);
-  opacity: 0.7;
+  opacity: 0.75;
+}
+
+.marquee-toggle {
+  display: none;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-inline-size: 40px;
+  height: 100%;
+  padding: 0 0.75rem;
+  background: rgba(15, 23, 42, 0.75);
+  border: 0;
+  border-left: 1px solid rgba(220, 38, 38, 0.35);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.marquee-toggle:hover {
+  background: rgba(153, 27, 27, 0.45);
+  color: #fff;
+}
+
+.marquee-toggle:focus-visible {
+  outline: 2px solid var(--amber-bright);
+  outline-offset: -2px;
+}
+
+.marquee-bar.is-paused .marquee-toggle {
+  background: rgba(153, 27, 27, 0.55);
+  color: #fecaca;
 }
 
 @keyframes marquee-scroll {
-  0% { transform: translateX(0); }
-  100% { transform: translateX(-50%); }
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(-50%, 0, 0); }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .marquee-track {
-    animation: none;
-  }
-  .marquee-viewport {
-    overflow-x: auto;
-  }
+@media (prefers-reduced-motion: no-preference) {
   .pulse-dot {
-    animation: none;
+    animation: pulse-glow 1.6s ease-in-out infinite;
+  }
+
+  .marquee-viewport {
+    overflow: hidden;
+    padding-inline: 0;
+    -webkit-mask-image: linear-gradient(to right, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%);
+    mask-image: linear-gradient(to right, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%);
+  }
+
+  .marquee-track.is-ready {
+    will-change: transform;
+    animation: marquee-scroll var(--marquee-duration, 90s) linear infinite;
+  }
+
+  .marquee-group[aria-hidden="true"] {
+    display: inline-flex;
+  }
+
+  .marquee-filler {
+    display: inline-flex;
+    align-items: center;
+    gap: inherit;
+  }
+
+  .marquee-toggle {
+    display: inline-flex;
+  }
+
+  .marquee-bar.is-paused .marquee-track.is-ready {
+    animation-play-state: paused;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) and (hover: hover) {
+  .marquee-viewport:hover .marquee-track.is-ready {
+    animation-play-state: paused;
+  }
+}
+
+@media (max-width: 540px) {
+  .marquee-badge {
+    padding: 0 0.6rem;
+    font-size: 0.66rem;
+    letter-spacing: 0.08em;
+  }
+
+  .marquee-toggle {
+    padding: 0 0.6rem;
+  }
+
+  .marquee-toggle-label {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .marquee-toggle {
+    border-left: 1px solid CanvasText;
   }
 }
 

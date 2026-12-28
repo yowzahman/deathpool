@@ -78,4 +78,4 @@ npm run types
 npm run deploy
 ```
 
-> **Note:** Pushing changes to `main` does not replace `npm run deploy` unless connected to Cloudflare Workers Builds; run `npm run deploy` (and `npm run db:migrate:remote` if new migrations were added) to update production.
+> **Note:** Pushing to `main` automatically triggers Cloudflare Workers Builds (`Workers Builds: deathpool`) to deploy to production. Run `npm run db:migrate:remote` if new D1 migrations were added.

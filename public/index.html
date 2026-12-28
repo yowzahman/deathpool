@@ -27,16 +27,31 @@
     <div class="bg-vignette" aria-hidden="true"></div>
 
     <!-- Top Scrolling News / Alert Marquee -->
-    <aside class="marquee-bar" aria-label="Grim News Feed live ticker">
+    <aside class="marquee-bar" id="marquee-bar" aria-label="Grim News Feed live ticker">
       <div class="marquee-badge">
         <span class="pulse-dot" aria-hidden="true"></span>
         <span>GRIM NEWS FEED</span>
       </div>
-      <div class="marquee-viewport">
+      <div class="marquee-viewport" id="marquee-viewport">
         <div class="marquee-track" id="marquee-track">
           <span class="marquee-item">Loading Grim News Feed…</span>
         </div>
       </div>
+      <button
+        type="button"
+        class="marquee-toggle"
+        id="marquee-toggle"
+        aria-label="Pause Grim News Feed"
+      >
+        <svg class="marquee-icon-pause" viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
+          <rect x="6" y="4" width="4" height="16" rx="1"></rect>
+          <rect x="14" y="4" width="4" height="16" rx="1"></rect>
+        </svg>
+        <svg class="marquee-icon-play" viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true" hidden>
+          <polygon points="7,4 20,12 7,20"></polygon>
+        </svg>
+        <span class="marquee-toggle-label">Pause</span>
+      </button>
     </aside>
 
     <!-- Main Site Header -->

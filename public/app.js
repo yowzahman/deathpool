@@ -35,9 +35,19 @@ const state = {
     timer: null,
   },
   countdownTimer: null,
+  marquee: {
+    paused: false,
+    signature: "",
+    baseHtml: "",
+    fillerCopies: 0,
+    durationSec: 0,
+    observer: null,
+  },
 };
 
 const DRAFT_STORAGE_KEY = "deathpool_draft_v1_";
+const MARQUEE_PX_PER_SEC = 48;
+const MARQUEE_MIN_DURATION_SEC = 18;
 
 // ==================== Safe Escaping & Utilities ====================
 
@@ -562,8 +572,82 @@ function renderSeasonHeader() {
   document.getElementById("admin-nav-btn").classList.toggle("is-active", state.isAdminRoute);
 }
 
+function setupMarqueeControls() {
+  const bar = document.getElementById("marquee-bar");
+  const viewport = document.getElementById("marquee-viewport");
+  const toggleBtn = document.getElementById("marquee-toggle");
+  if (!bar || !toggleBtn) return;
+
+  const pauseIcon = toggleBtn.querySelector(".marquee-icon-pause");
+  const playIcon = toggleBtn.querySelector(".marquee-icon-play");
+  const label = toggleBtn.querySelector(".marquee-toggle-label");
+
+  const applyPausedUi = (paused) => {
+    bar.classList.toggle("is-paused", paused);
+    if (pauseIcon) pauseIcon.toggleAttribute("hidden", paused);
+    if (playIcon) playIcon.toggleAttribute("hidden", !paused);
+    if (label) label.textContent = paused ? "Play" : "Pause";
+    toggleBtn.setAttribute("aria-label", paused ? "Play Grim News Feed" : "Pause Grim News Feed");
+  };
+
+  toggleBtn.addEventListener("click", () => {
+    state.marquee.paused = !state.marquee.paused;
+    applyPausedUi(state.marquee.paused);
+  });
+
+  if (document.fonts && typeof document.fonts.ready?.then === "function") {
+    document.fonts.ready.then(() => syncMarqueeTiming());
+  }
+
+  if (viewport && typeof ResizeObserver !== "undefined" && !state.marquee.observer) {
+    state.marquee.observer = new ResizeObserver(() => syncMarqueeTiming());
+    state.marquee.observer.observe(viewport);
+  }
+}
+
+function buildMarqueeMarkup(baseHtml, fillerCopies) {
+  let groupInner = baseHtml;
+  for (let i = 0; i < fillerCopies; i += 1) {
+    groupInner += `<span class="marquee-filler" aria-hidden="true">${baseHtml}</span>`;
+  }
+  return `<div class="marquee-group">${groupInner}</div><div class="marquee-group" aria-hidden="true">${groupInner}</div>`;
+}
+
+function syncMarqueeTiming() {
+  const track = document.getElementById("marquee-track");
+  const viewport = document.getElementById("marquee-viewport");
+  if (!track || !viewport || !state.marquee.baseHtml) return;
+
+  const firstGroup = track.querySelector(".marquee-group");
+  if (!firstGroup) return;
+
+  const viewportWidth = viewport.getBoundingClientRect().width;
+  const groupWidth = firstGroup.getBoundingClientRect().width;
+  const currentCopies = 1 + state.marquee.fillerCopies;
+  const baseWidth = currentCopies > 0 ? groupWidth / currentCopies : 0;
+
+  const neededFillers =
+    baseWidth > 0 && viewportWidth > baseWidth ? Math.min(5, Math.ceil(viewportWidth / baseWidth) - 1) : 0;
+
+  if (neededFillers !== state.marquee.fillerCopies) {
+    state.marquee.fillerCopies = neededFillers;
+    track.innerHTML = buildMarqueeMarkup(state.marquee.baseHtml, neededFillers);
+  }
+
+  const loopWidth = track.querySelector(".marquee-group")?.getBoundingClientRect().width || 0;
+  if (loopWidth > 0) {
+    const nextDuration = Math.max(MARQUEE_MIN_DURATION_SEC, loopWidth / MARQUEE_PX_PER_SEC);
+    if (!state.marquee.durationSec || Math.abs(nextDuration - state.marquee.durationSec) > 0.75) {
+      state.marquee.durationSec = nextDuration;
+      track.style.setProperty("--marquee-duration", `${nextDuration.toFixed(2)}s`);
+    }
+    track.classList.add("is-ready");
+  }
+}
+
 function renderMarquee() {
   const track = document.getElementById("marquee-track");
+  if (!track) return;
   const s = state.seasonData;
   const items = [];
 
@@ -573,15 +657,20 @@ function renderMarquee() {
     if (summary.champions.length > 0) {
       const names = summary.champions.map((c) => c.name).join(" & ");
       const label = summary.champions.length > 1 ? "CO-CHAMPIONS" : "OFFICIAL CHAMPION";
-      items.push(
-        `🏆 ${s.season} ${label}: ${names} (${summary.champions[0].score} PTS · ${summary.champions[0].deaths} Deaths) — End-of-season bonuses tallied!`
-      );
+      items.push({
+        text: `🏆 ${s.season} ${label}: ${names} (${summary.champions[0].score} PTS · ${summary.champions[0].deaths} Deaths) — End-of-season bonuses tallied!`,
+      });
     }
   }
 
   for (const ev of (s?.sentinel || []).slice(0, 8)) {
     const prefix = ev.type === "death" ? "💀" : "⚡";
-    items.push(`${prefix} ${ev.displayTime || ""}: ${ev.message}`);
+    const cleanMsg = String(ev.message || "").replace(/^Grim News Feed:\s*/i, "").trim();
+    items.push({
+      prefix,
+      time: ev.displayTime || "",
+      text: cleanMsg,
+    });
   }
 
   if (items.length === 0) {
@@ -589,21 +678,47 @@ function renderMarquee() {
       const allEntries = s.players || [];
       const sealedCount = allEntries.filter((p) => p.isComplete !== false).length;
       const draftCount = allEntries.length - sealedCount;
-      items.push(`✍️ ${s.season} ENTRY PORTAL OPEN — Save partial progress anytime & finalize all 20 picks by Jan 4, ${s.season} 11:59 PM COT`);
-      items.push(`🔒 ${sealedCount} complete roster${sealedCount === 1 ? "" : "s"}${draftCount > 0 ? ` · ${draftCount} partial list${draftCount === 1 ? "" : "s"} in progress` : ""} — Optional password keeps picks hidden until Jan 4`);
-      items.push(`📜 Toggle "2026 Active" in the top bar anytime to follow the ongoing 2026 season (runs through Dec 31)`);
-      items.push(`🤖 Automated Grim News Feed standing by via Cloudflare Cron + Wikidata + Workers AI`);
+      items.push({
+        text: `✍️ ${s.season} ENTRY PORTAL OPEN — Save partial progress anytime & finalize all 20 picks by Jan 4, ${s.season} 11:59 PM COT`,
+      });
+      items.push({
+        text: `🔒 ${sealedCount} complete roster${sealedCount === 1 ? "" : "s"}${draftCount > 0 ? ` · ${draftCount} partial list${draftCount === 1 ? "" : "s"} in progress` : ""} — Optional password keeps picks hidden until Jan 4`,
+      });
+      items.push({
+        text: `📜 Toggle "2026 Active" in the top bar anytime to follow the ongoing 2026 season (runs through Dec 31)`,
+      });
+      items.push({
+        text: `🤖 Automated Grim News Feed standing by via Cloudflare Cron + Wikidata + Workers AI`,
+      });
     } else {
-      items.push(`💀 DEATH POOL ${state.currentYear} — The Grim News Feed is watching`);
-      items.push(`⚖️ Scoring: 100 - Age at Death + 7 Bonus Categories`);
+      items.push({ text: `💀 DEATH POOL ${state.currentYear} — The Grim News Feed is watching` });
+      items.push({ text: `⚖️ Scoring: 100 - Age at Death + 7 Bonus Categories` });
     }
   }
 
-  // Duplicate sequence so CSS -50% transform loops seamlessly
-  const singlePass = items
-    .map((txt) => `<span class="marquee-item">${esc(txt)}</span><span class="marquee-sep" aria-hidden="true">◆</span>`)
+  const signature = JSON.stringify(items);
+  if (signature === state.marquee.signature && track.classList.contains("is-ready")) {
+    return;
+  }
+
+  const baseHtml = items
+    .map((item) => {
+      const parts = [];
+      if (item.prefix) parts.push(`<span aria-hidden="true">${esc(item.prefix)}</span>`);
+      if (item.time) parts.push(`<span class="marquee-time">${esc(item.time)}</span>`);
+      parts.push(`<span class="marquee-text">${esc(item.text)}</span>`);
+      return `<span class="marquee-item">${parts.join(" ")}</span><span class="marquee-sep" aria-hidden="true">◆</span>`;
+    })
     .join("");
-  track.innerHTML = singlePass + singlePass;
+
+  state.marquee.signature = signature;
+  state.marquee.baseHtml = baseHtml;
+  state.marquee.fillerCopies = 0;
+  state.marquee.durationSec = 0;
+
+  track.classList.remove("is-ready");
+  track.innerHTML = buildMarqueeMarkup(baseHtml, 0);
+  syncMarqueeTiming();
 }
 
 function selectTab(tabName) {
@@ -3273,6 +3388,7 @@ function renderAll() {
 }
 
 async function init() {
+  setupMarqueeControls();
   setupDialogLightDismissFallback();
 
   // Wire tab buttons & arrow-key navigation
