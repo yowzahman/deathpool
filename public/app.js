@@ -736,6 +736,16 @@ function getConsolidatedSentinelEvents(s) {
   return output;
 }
 
+function stripMarqueeSource(message, sourceTitle) {
+  let clean = String(message || "").replace(/^Grim News Feed:\s*/i, "").trim();
+  const src = String(sourceTitle || "").trim();
+  if (src) {
+    const suffixRe = new RegExp(`\\s+[-–—]\\s+${src.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`, "i");
+    clean = clean.replace(suffixRe, "").trim();
+  }
+  return clean;
+}
+
 function renderMarquee() {
   const track = document.getElementById("marquee-track");
   if (!track) return;
@@ -754,9 +764,9 @@ function renderMarquee() {
     }
   }
 
-  for (const ev of getConsolidatedSentinelEvents(s).slice(0, 8)) {
+  for (const ev of getConsolidatedSentinelEvents(s).slice(0, 6)) {
     const prefix = ev.type === "death" ? "💀" : "⚡";
-    const cleanMsg = String(ev.message || "").replace(/^Grim News Feed:\s*/i, "").trim();
+    const cleanMsg = stripMarqueeSource(ev.message, ev.sourceTitle);
     items.push({
       prefix,
       time: ev.displayTime || "",
