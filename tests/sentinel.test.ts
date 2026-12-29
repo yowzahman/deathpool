@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import {
   stripOutletSuffix,
   headlineMentionsCelebrity,
+  isNewsItemRecent,
   filterCandidateHeadlines,
   formatDeathFeedMessage,
   consolidateDeathEvents,
@@ -11,12 +12,19 @@ import {
   type NewsItem,
 } from "../src/sentinel";
 
-function makeItem(title: string, source = "Test News", link = "https://example.com/article"): NewsItem {
+const TEST_NOW_MS = Date.parse("2026-12-28T16:00:00Z");
+
+function makeItem(
+  title: string,
+  source = "Test News",
+  link = "https://example.com/article",
+  pubDate = "Sun, 27 Dec 2026 00:00:00 GMT"
+): NewsItem {
   return {
     title,
     source,
     link,
-    pubDate: "Sun, 27 Dec 2026 00:00:00 GMT",
+    pubDate,
   };
 }
 
@@ -58,46 +66,66 @@ describe("headlineMentionsCelebrity", () => {
   });
 });
 
+describe("isNewsItemRecent", () => {
+  it("accepts articles published within 7 days and rejects stale, undated, or far-future articles", () => {
+    expect(isNewsItemRecent({ pubDate: "Sun, 27 Dec 2026 00:00:00 GMT" }, TEST_NOW_MS)).toBe(true);
+    expect(isNewsItemRecent({ pubDate: "Mon, 21 Dec 2026 16:00:00 GMT" }, TEST_NOW_MS)).toBe(true);
+    expect(isNewsItemRecent({ pubDate: "Mon, 21 Dec 2026 15:59:59 GMT" }, TEST_NOW_MS)).toBe(false);
+    expect(isNewsItemRecent({ pubDate: "Wed, 15 Jul 2026 12:00:00 GMT" }, TEST_NOW_MS)).toBe(false);
+    expect(isNewsItemRecent({ pubDate: "" }, TEST_NOW_MS)).toBe(false);
+    expect(isNewsItemRecent({ pubDate: "invalid-date" }, TEST_NOW_MS)).toBe(false);
+    expect(isNewsItemRecent({ pubDate: "Wed, 30 Dec 2026 18:00:00 GMT" }, TEST_NOW_MS)).toBe(false);
+  });
+});
+
 describe("filterCandidateHeadlines", () => {
   it("passes Mitch McConnell hospitalization and rejects all noisy production headlines from this week", () => {
     const mitch = makeItem(
       "Senate Republican leaders say they've spoken to Mitch McConnell as he remains hospitalized - ABC News - Breaking News, Latest News and Videos",
       "ABC News"
     );
-    expect(filterCandidateHeadlines("Mitch McConnell", [mitch])).toEqual([mitch]);
+    expect(filterCandidateHeadlines("Mitch McConnell", [mitch], TEST_NOW_MS)).toEqual([mitch]);
+
+    const staleMitch = makeItem(
+      "Senate Republican leaders say they've spoken to Mitch McConnell as he remains hospitalized - ABC News - Breaking News, Latest News and Videos",
+      "ABC News",
+      "https://example.com/old-mitch",
+      "Wed, 15 Jul 2026 14:00:00 GMT"
+    );
+    expect(filterCandidateHeadlines("Mitch McConnell", [staleMitch], TEST_NOW_MS)).toEqual([]);
 
     const timberlake = makeItem(
       "MTV star Denosh Bennett, who performed with Justin Timberlake, Mariah Carey and Rihanna, dead at 50 - Yahoo",
       "Yahoo"
     );
-    expect(filterCandidateHeadlines("Justin Timberlake", [timberlake])).toEqual([]);
+    expect(filterCandidateHeadlines("Justin Timberlake", [timberlake], TEST_NOW_MS)).toEqual([]);
 
     const rowling = makeItem(
       "J.K. Rowling Defends ‘If Only’ Reply After Parody Account Says It ‘Died Twice’ Watching ‘Harry Potter’ - Yahoo",
       "Yahoo"
     );
-    expect(filterCandidateHeadlines("JK Rowling", [rowling])).toEqual([]);
+    expect(filterCandidateHeadlines("JK Rowling", [rowling], TEST_NOW_MS)).toEqual([]);
 
     const musk = makeItem(
       "Elon Musk's SpaceX sued by mother of 24-year-old employee who died by suicide: He allegedly worked 80-hou - The Times of India",
       "The Times of India"
     );
-    expect(filterCandidateHeadlines("Elon Musk", [musk])).toEqual([]);
+    expect(filterCandidateHeadlines("Elon Musk", [musk], TEST_NOW_MS)).toEqual([]);
 
     const trump = makeItem("Cancer Research Has Been Disrupted Under Trump - The New York Times", "NYT");
-    expect(filterCandidateHeadlines("Donald Trump", [trump])).toEqual([]);
+    expect(filterCandidateHeadlines("Donald Trump", [trump], TEST_NOW_MS)).toEqual([]);
 
     const rfk = makeItem(
       "FDA approves clinical trial that will inject cancer patients with bleach: ‘This is insane’ - The Guardian",
       "The Guardian"
     );
-    expect(filterCandidateHeadlines("Robert F Kennedy Jr", [rfk])).toEqual([]);
+    expect(filterCandidateHeadlines("Robert F Kennedy Jr", [rfk], TEST_NOW_MS)).toEqual([]);
 
     const bidenEssay = makeItem(
       "The winter of Joe Biden: cancer, political loneliness and the battle for his legacy against Trump - Demócrata",
       "Demócrata"
     );
-    expect(filterCandidateHeadlines("Joe Biden", [bidenEssay])).toEqual([]);
+    expect(filterCandidateHeadlines("Joe Biden", [bidenEssay], TEST_NOW_MS)).toEqual([]);
   });
 });
 
@@ -126,14 +154,14 @@ describe("evaluateWithWorkersAi", () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    expect(await evaluateWithWorkersAi({} as Env, "Mitch McConnell", 83, [mitchHeadline])).toBeNull();
+    expect(await evaluateWithWorkersAi({} as Env, "Mitch McConnell", 83, [mitchHeadline], TEST_NOW_MS)).toBeNull();
 
     const throwingEnv = {
       AI: {
         run: vi.fn().mockRejectedValue(new Error("AI outage")),
       },
     } as unknown as Env;
-    expect(await evaluateWithWorkersAi(throwingEnv, "Mitch McConnell", 83, [mitchHeadline])).toBeNull();
+    expect(await evaluateWithWorkersAi(throwingEnv, "Mitch McConnell", 83, [mitchHeadline], TEST_NOW_MS)).toBeNull();
 
     warnSpy.mockRestore();
     errSpy.mockRestore();
@@ -161,7 +189,7 @@ describe("evaluateWithWorkersAi", () => {
       },
     } as unknown as Env;
 
-    expect(await evaluateWithWorkersAi(env, "Joe Biden", 83, [bidenHeadline])).toBeNull();
+    expect(await evaluateWithWorkersAi(env, "Joe Biden", 83, [bidenHeadline], TEST_NOW_MS)).toBeNull();
   });
 
   it("returns chosenItem from candidateItems rather than unfiltered items", async () => {
@@ -182,7 +210,7 @@ describe("evaluateWithWorkersAi", () => {
       },
     } as unknown as Env;
 
-    const result = await evaluateWithWorkersAi(env, "Mitch McConnell", 83, [nonCandidate, mitchHeadline]);
+    const result = await evaluateWithWorkersAi(env, "Mitch McConnell", 83, [nonCandidate, mitchHeadline], TEST_NOW_MS);
     expect(result).not.toBeNull();
     expect(result?.chosenItem).toEqual(mitchHeadline);
     expect(result?.severity).toBe("serious_health");
@@ -206,7 +234,7 @@ describe("evaluateWithWorkersAi", () => {
       },
     } as unknown as Env;
 
-    expect(await evaluateWithWorkersAi(env, "Mitch McConnell", 83, [mitchHeadline])).toBeNull();
+    expect(await evaluateWithWorkersAi(env, "Mitch McConnell", 83, [mitchHeadline], TEST_NOW_MS)).toBeNull();
   });
 });
 

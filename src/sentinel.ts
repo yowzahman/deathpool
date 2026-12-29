@@ -116,8 +116,29 @@ export function headlineMentionsCelebrity(title: string, celebrityName: string):
   return new RegExp(`\\b${escapeRegExp(surname)}\\b`).test(normTitle);
 }
 
-export function filterCandidateHeadlines(celebrityName: string, items: NewsItem[]): NewsItem[] {
+export const MAX_NEWS_AGE_DAYS = 7;
+
+export function isNewsItemRecent(
+  item: Pick<NewsItem, "pubDate">,
+  nowMs = Date.now(),
+  maxAgeDays = MAX_NEWS_AGE_DAYS
+): boolean {
+  const raw = (item.pubDate || "").trim();
+  if (!raw) return false;
+  const publishedMs = Date.parse(raw);
+  if (!Number.isFinite(publishedMs)) return false;
+  const maxFutureMs = nowMs + 24 * 3600 * 1000;
+  if (publishedMs > maxFutureMs) return false;
+  return nowMs - publishedMs <= maxAgeDays * 24 * 3600 * 1000;
+}
+
+export function filterCandidateHeadlines(
+  celebrityName: string,
+  items: NewsItem[],
+  nowMs = Date.now()
+): NewsItem[] {
   return items.filter((it) => {
+    if (!isNewsItemRecent(it, nowMs)) return false;
     const coreTitle = stripOutletSuffix(it.title);
     if (!headlineMentionsCelebrity(coreTitle, celebrityName)) return false;
     if (NOISE_KEYWORDS.test(coreTitle)) return false;
@@ -275,8 +296,9 @@ async function sha256Hex(input: string): Promise<string> {
     .join("");
 }
 
-async function fetchGoogleNewsHealth(celebrityName: string): Promise<NewsItem[]> {
-  const q = `"${celebrityName}" (hospitalized OR cancer OR "critical condition" OR hospice OR stroke OR "heart attack" OR died OR "passed away") -"cancer research" -"cancer patients" -"clinical trial" when:7d`;
+async function fetchGoogleNewsHealth(celebrityName: string, nowMs = Date.now()): Promise<NewsItem[]> {
+  const cutoffDate = new Date(nowMs - MAX_NEWS_AGE_DAYS * 24 * 3600 * 1000).toISOString().slice(0, 10);
+  const q = `"${celebrityName}" (hospitalized OR cancer OR "critical condition" OR hospice OR stroke OR "heart attack" OR died OR "passed away") -"cancer research" -"cancer patients" -"clinical trial" after:${cutoffDate} when:7d`;
   const url = `https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=en-US&gl=US&ceid=US:en`;
   try {
     const res = await fetch(url, {
@@ -354,9 +376,10 @@ export async function evaluateWithWorkersAi(
   env: Env,
   celebrityName: string,
   age: number | null,
-  items: NewsItem[]
+  items: NewsItem[],
+  nowMs = Date.now()
 ): Promise<AiAlertAssessment | null> {
-  const candidateItems = filterCandidateHeadlines(celebrityName, items);
+  const candidateItems = filterCandidateHeadlines(celebrityName, items, nowMs);
   if (candidateItems.length === 0) return null;
 
   if (!env.AI) {
@@ -371,6 +394,7 @@ export async function evaluateWithWorkersAi(
   }
 
   try {
+    const todayIsoDate = new Date(nowMs).toISOString().slice(0, 10);
     const headlineList = candidateItems
       .slice(0, 4)
       .map((it, idx) => `${idx}. [${it.source || "News"} | ${it.pubDate}] ${it.title}`)
@@ -378,14 +402,15 @@ export async function evaluateWithWorkersAi(
 
     const prompt = [
       `You are the strict filter for the Death Pool Grim News Feed.`,
+      `Today's date (UTC): ${todayIsoDate}.`,
       `Target celebrity: ${celebrityName}${age !== null ? ` (age ${age})` : ""}.`,
-      `Candidate headlines (last 7 days):`,
+      `Candidate headlines (published within the last ${MAX_NEWS_AGE_DAYS} days):`,
       headlineList,
       ``,
       `Evaluate whether ANY headline should be shown in the feed. Only mark relevant=true if ALL THREE conditions are clearly true:`,
       `1. subject_is_target: ${celebrityName} personally is the person who died or is experiencing the serious illness/hospitalization. NEVER true if the death/illness happened to someone they worked with, performed with, employed, knew, or reacted to.`,
       `2. is_personal_health_or_death: The headline reports an actual death or acute serious personal medical crisis (hospitalization, ICU, hospice, coma, life support, stroke, heart attack, new cancer/terminal diagnosis, emergency surgery). NEVER true for politics, policy, cancer research/FDA/government trials, lawsuits, social media drama, parody/jokes/metaphors (e.g. "died twice"), or movie/TV roles.`,
-      `3. is_breaking_recent_event: It reports a new death or active/current medical crisis (e.g. currently hospitalized, just diagnosed, just died). NEVER true for opinion essays, political/legacy profiles, retrospectives, or passing references to an old/already-known diagnosis.`,
+      `3. is_breaking_recent_event: It reports a brand-new death or new/active medical crisis that happened within the last ${MAX_NEWS_AGE_DAYS} days relative to ${todayIsoDate}. NEVER true for old articles, re-indexed stories from prior months, opinion essays, political/legacy profiles, retrospectives, or passing references to an old/already-known diagnosis.`,
       ``,
       `Default to relevant=false whenever uncertain.`,
       `If relevant=true, set headlineIndex to the best matching candidate index (0-${Math.min(candidateItems.length, 4) - 1}), severity to "death_report" or "serious_health", and summary to one concise factual sentence starting with "Grim News Feed: " that explicitly names ${celebrityName}.`,
@@ -699,10 +724,11 @@ export async function runSentinelScan(env: Env, season: number): Promise<Sentine
       newsSlice.push(remainingLiving[(offset + i) % remainingLiving.length]);
     }
 
+    const scanNowMs = Date.now();
     for (const target of newsSlice) {
-      const items = await fetchGoogleNewsHealth(target.canonicalName);
+      const items = await fetchGoogleNewsHealth(target.canonicalName, scanNowMs);
       if (items.length === 0) continue;
-      const assessment = await evaluateWithWorkersAi(env, target.canonicalName, target.age, items);
+      const assessment = await evaluateWithWorkersAi(env, target.canonicalName, target.age, items, scanNowMs);
       if (!assessment || !assessment.relevant) continue;
 
       // Deduplicate over a 7-day window (including dismissed rows) to avoid repeating the same story
@@ -731,7 +757,12 @@ export async function runSentinelScan(env: Env, season: number): Promise<Sentine
       }
 
       const chosen = assessment.chosenItem;
-      const dayBucket = new Date().toISOString().slice(0, 10);
+      const parsedPubMs = Date.parse(chosen.pubDate || "");
+      const eventCreatedAt =
+        Number.isFinite(parsedPubMs) && parsedPubMs <= scanNowMs
+          ? new Date(parsedPubMs).toISOString()
+          : new Date(scanNowMs).toISOString();
+      const dayBucket = eventCreatedAt.slice(0, 10);
       const fp = await sha256Hex(`alert:${season}:${target.canonicalName}:${dayBucket}:${assessment.severity}`);
 
       const inserted = await env.DB.prepare(
@@ -748,7 +779,7 @@ export async function runSentinelScan(env: Env, season: number): Promise<Sentine
           chosen.link,
           chosen.source || "Google News",
           fp,
-          new Date().toISOString()
+          eventCreatedAt
         )
         .run();
 
