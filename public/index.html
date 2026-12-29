@@ -28,10 +28,15 @@
 
     <!-- Top Scrolling News / Alert Marquee -->
     <aside class="marquee-bar" id="marquee-bar" aria-label="Grim News Feed live ticker">
-      <div class="marquee-badge">
+      <button
+        type="button"
+        class="marquee-badge"
+        id="marquee-badge-btn"
+        aria-label="Open Grim News Feed"
+      >
         <span class="pulse-dot" aria-hidden="true"></span>
         <span>GRIM NEWS FEED</span>
-      </div>
+      </button>
       <div class="marquee-viewport" id="marquee-viewport">
         <div class="marquee-track" id="marquee-track">
           <span class="marquee-item">Loading Grim News Feed…</span>

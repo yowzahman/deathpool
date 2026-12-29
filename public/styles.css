@@ -133,12 +133,25 @@ textarea {
   padding: 0 0.85rem;
   height: 100%;
   background: linear-gradient(90deg, rgba(153, 27, 27, 0.85), rgba(127, 29, 29, 0.5));
+  border: 0;
   border-right: 1px solid rgba(220, 38, 38, 0.45);
   font-family: var(--font-mono);
   font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.12em;
   color: #fecaca;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.marquee-badge:hover {
+  background: linear-gradient(90deg, rgba(185, 28, 28, 0.95), rgba(153, 27, 27, 0.72));
+  color: #fff;
+}
+
+.marquee-badge:focus-visible {
+  outline: 2px solid var(--amber-bright);
+  outline-offset: -2px;
 }
 
 .pulse-dot {

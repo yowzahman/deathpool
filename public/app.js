@@ -576,6 +576,16 @@ function setupMarqueeControls() {
   const bar = document.getElementById("marquee-bar");
   const viewport = document.getElementById("marquee-viewport");
   const toggleBtn = document.getElementById("marquee-toggle");
+  const badgeBtn = document.getElementById("marquee-badge-btn");
+
+  if (badgeBtn) {
+    badgeBtn.addEventListener("click", () => {
+      selectTab("sentinel");
+      const panel = document.getElementById("panel-sentinel");
+      if (panel) panel.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
+
   if (!bar || !toggleBtn) return;
 
   const pauseIcon = toggleBtn.querySelector(".marquee-icon-pause");
